@@ -74,6 +74,21 @@
   .btn.chip { padding: 6px 14px; border-radius: 20px; font-size: 13px; background: #e3e6ea; color: #333; }
   .upload-image-btn.has-image { outline: 2px solid var(--green); outline-offset: 2px; }
   .btn.chip.active { background: var(--green); color: #fff; }
+  /* ---------- منشورات فيسبوك ---------- */
+  .fb-chip { font-size: 12px; padding: 4px 10px; border-radius: 12px; background: #eef0f3; color: #444; }
+  .fb-chip.ok { background: #e3f3e8; color: var(--green); }
+  .fb-chip.warn { background: #fdeede; color: var(--orange); }
+  .fb-day { font-weight: bold; margin: 14px 4px 6px; color: var(--muted); font-size: 14px; }
+  .fb-post { display: flex; gap: 10px; align-items: flex-start; }
+  .fb-post img { width: 84px; height: 84px; object-fit: cover; border-radius: 8px; background: #eee; flex-shrink: 0; }
+  .fb-post .fb-body { flex: 1; min-width: 0; }
+  .fb-post textarea { width: 100%; min-height: 120px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; font-family: inherit; font-size: 14px; line-height: 1.6; box-sizing: border-box; }
+  .fb-post .fb-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+  .fb-badge { font-size: 12px; padding: 3px 9px; border-radius: 10px; font-weight: bold; background: #e3e6ea; color: #333; }
+  .fb-badge.done { background: #e3f3e8; color: var(--green); }
+  .fb-badge.fail { background: #fbe3e3; color: var(--red); }
+  .fb-badge.wait { background: #fdeede; color: var(--orange); }
+  @media (max-width: 560px) { .fb-post { flex-direction: column; } .fb-post img { width: 100%; height: 160px; } }
   .error-text { color: var(--red); font-size: 13px; margin-top: 8px; min-height: 18px; }
 
   /* ---------- تطبيق ---------- */
@@ -363,6 +378,7 @@
     <button class="tab-btn owner-only" data-tab="purchases">فواتير التوريد</button>
     <button class="tab-btn owner-only" data-tab="report">التقرير 🔒</button>
     <button class="tab-btn owner-only" data-tab="charts">الرسوم 📈</button>
+    <button class="tab-btn owner-only" data-tab="fbposts">منشورات فيسبوك 📣</button>
     <button class="tab-btn owner-only" data-tab="log">سجل العمليات</button>
     <button class="tab-btn owner-only" data-tab="employees">الموظفين</button>
     <button class="tab-btn owner-only" data-tab="settings">ضبط البرنامج</button>
@@ -1301,6 +1317,25 @@
       </div>
     </section>
 
+    <!-- ---------- منشورات فيسبوك (صاحب المحل) ---------- -->
+    <section id="tab-fbposts" class="tab-panel">
+      <div class="card">
+        <h2>📣 منشورات صفحة فيسبوك</h2>
+        <p class="chart-note" style="margin-bottom:10px;">البوت بيجهّز مسودات منشورات من منتجات الموقع. راجع النص، علّم "موافقة"، وبينزل بوقته على صفحة الفيس تلقائيًا (أو اضغط "انشر الآن").</p>
+        <div id="fb-status-chips" style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;"></div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <button class="btn secondary small" id="fb-refresh-btn">🔄 تحديث</button>
+          <span style="font-size:13px; color:var(--muted);">جهّز</span>
+          <select id="fb-gen-count" style="padding:7px 10px; border-radius:8px; border:1px solid var(--border);">
+            <option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5" selected>5</option>
+          </select>
+          <button class="btn small" id="fb-gen-btn">➕ مسودات جديدة</button>
+          <span id="fb-msg" style="font-size:13px; color:var(--muted); white-space:pre-line;"></span>
+        </div>
+      </div>
+      <div id="fb-list"></div>
+    </section>
+
     <!-- ---------- سجل العمليات (صاحب المحل) ---------- -->
     <section id="tab-log" class="tab-panel">
       <div class="card">
@@ -1918,6 +1953,145 @@ $('#offer-publish-btn')?.addEventListener('click', async () => {
   }
 });
 
+// ═══════════ منشورات فيسبوك (بوت الصفحة) ═══════════
+// كل الطلبات بتمرّ عبر Edge Function "sync-products" (رمز Apps Script محفوظ بالسيرفر، والدالة بتتأكد إنك مالك المحل).
+let fbPosts = [], fbStatus = null;
+
+async function fbCall(action, body) {
+  const { data, error } = await supabase.functions.invoke('sync-products', { body: { action, ...(body || {}) } });
+  if (error) {
+    let m = error.message;
+    try { const j = await error.context.json(); if (j && j.message) m = j.message; } catch (_) {}
+    throw new Error(m);
+  }
+  if (!data || data.ok === false) throw new Error((data && data.message) || 'رد غير متوقع من الموقع');
+  return data;
+}
+
+function fbSetMsg(txt, color) {
+  const el = $('#fb-msg');
+  el.style.color = color || 'var(--muted)';
+  el.textContent = txt || '';
+}
+
+function fbBadge(p) {
+  if (p.status === 'منشور') return `<span class="fb-badge done">✅ منشور</span>`;
+  if (p.status === 'عم يُنشر') return `<span class="fb-badge wait">⏳ عم ينشر</span>`;
+  if (p.status === 'فشل' || p.status === 'فشل نهائي') return `<span class="fb-badge fail">❌ ${escapeHtml(p.status)}</span>`;
+  if (p.status === 'فات موعده') return `<span class="fb-badge fail">⌛ فات موعده</span>`;
+  return p.approved ? `<span class="fb-badge wait">✔ موافَق - بانتظار وقته</span>` : `<span class="fb-badge">📝 مسودة</span>`;
+}
+
+function renderFbStatus() {
+  const s = fbStatus; const box = $('#fb-status-chips');
+  if (!s) { box.innerHTML = ''; return; }
+  const chip = (ok, okTxt, noTxt) => `<span class="fb-chip ${ok ? 'ok' : 'warn'}">${ok ? '✅' : '⚠'} ${ok ? okTxt : noTxt}</span>`;
+  box.innerHTML =
+    chip(s.fbConfigured, 'الصفحة مربوطة', 'الصفحة مو مربوطة (ما في نشر فعلي)') +
+    chip(s.autoDrafts, 'مسودات تلقائية كل صبح', 'المسودات التلقائية مو مفعّلة') +
+    chip(s.autoPublish, 'النشر التلقائي شغّال', 'النشر التلقائي مو مفعّل') +
+    chip(s.geminiConfigured, 'كتابة النصوص بالذكاء الاصطناعي', 'نصوص جاهزة (بدون Gemini)');
+}
+
+function renderFbList() {
+  renderFbStatus();
+  const box = $('#fb-list');
+  if (!fbPosts.length) {
+    box.innerHTML = `<div class="card" style="color:var(--muted);">ما في منشورات بآخر 3 أيام. اضغط "مسودات جديدة".</div>`;
+    return;
+  }
+  const today = fbStatus && fbStatus.today;
+  let html = '', lastDate = null;
+  fbPosts.forEach(p => {
+    if (p.date !== lastDate) {
+      lastDate = p.date;
+      html += `<div class="fb-day">${p.date === today ? 'اليوم' : escapeHtml(p.date)}</div>`;
+    }
+    const locked = p.status === 'منشور' || p.status === 'عم يُنشر';
+    const dis = locked ? 'disabled' : '';
+    const img = p.image ? `<img src="${escapeAttr(p.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '';
+    html += `<div class="card fb-post" data-id="${escapeAttr(p.id)}">
+      ${img}
+      <div class="fb-body">
+        <div class="fb-row"><b>${escapeHtml(p.product)}</b> ${fbBadge(p)}</div>
+        <textarea class="fb-text" ${dis}>${escapeHtml(p.text)}</textarea>
+        <div class="fb-row">
+          <label style="font-size:13px;">الوقت <input type="time" class="fb-time" value="${escapeAttr(p.time)}" ${dis}></label>
+          <label style="font-size:14px; display:flex; gap:5px; align-items:center;"><input type="checkbox" class="fb-approve" ${p.approved ? 'checked' : ''} ${dis}> موافقة</label>
+        </div>
+        ${p.result ? `<div style="font-size:12px; color:var(--muted); word-break:break-all;">${/^https?:/.test(p.result) ? `<a href="${escapeAttr(p.result)}" target="_blank" rel="noopener">فتح المنشور على فيسبوك</a>` : escapeHtml(p.result)}</div>` : ''}
+        ${locked ? '' : `<div class="fb-row">
+          <button class="btn small fb-save">💾 حفظ</button>
+          <button class="btn secondary small fb-regen">✨ نص جديد</button>
+          <button class="btn small fb-now" style="background:#1877f2;">🚀 انشر الآن</button>
+          <button class="btn danger small fb-cancel">🗑 إلغاء</button>
+        </div>`}
+      </div>
+    </div>`;
+  });
+  box.innerHTML = html;
+}
+
+async function loadFbPosts() {
+  fbSetMsg('عم يحمّل...');
+  try {
+    const d = await fbCall('fbList', { days: 3 });
+    fbPosts = d.posts || []; fbStatus = d.status || null;
+    renderFbList(); fbSetMsg('');
+  } catch (e) {
+    fbSetMsg('❌ ' + e.message + '\n(لو الرسالة عن "نوع غير معروف": لازم تحدّث Apps Script ودالة sync-products)', 'var(--red)');
+  }
+}
+
+$('#fb-refresh-btn').addEventListener('click', loadFbPosts);
+
+$('#fb-gen-btn').addEventListener('click', async () => {
+  const n = Number($('#fb-gen-count').value) || 1;
+  if (!confirm(`تجهيز ${n} مسودة جديدة؟ (ما بتنشر شي قبل ما توافق عليها)`)) return;
+  const btn = $('#fb-gen-btn'); btn.disabled = true; fbSetMsg('عم يجهّز المسودات (ممكن ياخد 10-20 ثانية)...');
+  try {
+    const d = await fbCall('fbGenerate', { count: n });
+    await loadFbPosts();
+    fbSetMsg('✅ ' + (d.message || 'تم'), 'var(--green)');
+  } catch (e) { fbSetMsg('❌ ' + e.message, 'var(--red)'); }
+  finally { btn.disabled = false; }
+});
+
+$('#fb-list').addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button'); if (!btn) return;
+  const card = btn.closest('.fb-post'); if (!card) return;
+  const id = card.dataset.id;
+  const text = card.querySelector('.fb-text').value;
+  const time = card.querySelector('.fb-time').value;
+  const approved = card.querySelector('.fb-approve').checked;
+  const name = card.querySelector('b').textContent;
+  btn.disabled = true;
+  try {
+    if (btn.classList.contains('fb-save')) {
+      await fbCall('fbUpdate', { id, text, time, approved });
+      fbSetMsg('✅ انحفظ: ' + name, 'var(--green)');
+      await loadFbPosts();
+    } else if (btn.classList.contains('fb-regen')) {
+      if (!confirm('استبدال النص الحالي بنص جديد؟')) return;
+      fbSetMsg('عم يكتب نص جديد...');
+      await fbCall('fbRegen', { id });
+      await loadFbPosts();
+    } else if (btn.classList.contains('fb-cancel')) {
+      if (!confirm(`إلغاء منشور "${name}"؟`)) return;
+      await fbCall('fbUpdate', { id, cancel: true });
+      await loadFbPosts();
+    } else if (btn.classList.contains('fb-now')) {
+      if (!confirm(`نشر "${name}" هلق على صفحة الفيس؟\nما بيرجع يتعدّل بعد النشر.`)) return;
+      await fbCall('fbUpdate', { id, text, time, approved: true });   // بيحفظ تعديلاتك أول
+      fbSetMsg('عم ينشر...');
+      await fbCall('fbPublishNow', { id });
+      await loadFbPosts();
+      fbSetMsg('✅ اننشر على الصفحة', 'var(--green)');
+    }
+  } catch (e) { fbSetMsg('❌ ' + e.message, 'var(--red)'); }
+  finally { btn.disabled = false; }
+});
+
 // ---------------- مزامنة المنتجات مع موقع TREND ----------------
 async function runProductSync(dryRun) {
   const statusEl = $('#sync-status');
@@ -1996,6 +2170,7 @@ const safe = (fn, label) => fn().catch(e => { console.error(label + ':', e); });
 
 // تبويبات بتتحمّل عند أول فتحة (وبتنعاد لو تغيّر الفرع)
 const TAB_LOADERS = {
+  fbposts:   () => loadFbPosts(),
   history:   () => loadSalesHistory(),
   debts:     () => loadDebts(),
   customers: () => loadCustomers(),
