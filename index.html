@@ -501,6 +501,11 @@
           <button type="button" class="btn" id="usd-rate-save-btn">💾 حفظ السعر</button>
           <span id="usd-rate-status" style="font-size:12px; color:var(--muted);"></span>
         </div>
+        <div style="margin-top:8px; font-size:13px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <span id="usd-rate-site-status" style="color:var(--muted);"></span>
+          <button type="button" class="btn secondary tiny" id="usd-rate-site-btn" style="display:none;">🔄 ابعت السعر للموقع</button>
+        </div>
+        <p style="font-size:12px; color:var(--muted); margin:6px 0 0;">هاد هو المكان الوحيد لسعر الصرف: الحفظ هون بيبعته لموقع الزبائن وللبوت تلقائيًا.</p>
       </div>
       <div class="card">
         <h2>📥 استلام بضاعة (وارد جديد)</h2>
@@ -2235,6 +2240,7 @@ const safe = (fn, label) => fn().catch(e => { console.error(label + ':', e); });
 
 // تبويبات بتتحمّل عند أول فتحة (وبتنعاد لو تغيّر الفرع)
 const TAB_LOADERS = {
+  products:  () => checkSiteRate(),
   fbposts:   () => loadFbPosts(),
   history:   () => loadSalesHistory(),
   debts:     () => loadDebts(),
@@ -2424,9 +2430,59 @@ $('#usd-rate-save-btn').addEventListener('click', async () => {
   }
   if (error) { statusEl.textContent = '❌ خطأ: ' + error.message; return; }
   CURRENT_USD_RATE = val;
-  statusEl.textContent = '✅ تم الحفظ - كل أسعار الدولار اتحدثت بنقطة البيع وبالتقارير.';
+  statusEl.textContent = '✅ تم الحفظ بنقطة البيع - كل أسعار الدولار اتحدثت بالتقارير. ⏳ عم يبعته للموقع...';
   renderProductsForSale();
   renderProductsAdmin();
+  const r = await pushRateToSite(val);
+  statusEl.textContent = '✅ تم الحفظ بنقطة البيع وبالتقارير. ' + (r.ok
+    ? '✅ وصل للموقع (' + r.siteRate + ')'
+    : '⚠ ما وصل للموقع: ' + r.message + ' - اضغط "ابعت السعر للموقع" بعد شوي.');
+  showSiteRateStatus(r.ok ? r.siteRate : null, r.ok ? null : r.message);
+});
+
+// ---- ربط سعر الصرف مع موقع الزبائن (نقطة البيع هي المصدر الوحيد) ----
+async function callSiteRate(action, extra) {
+  try {
+    const { data, error } = await supabase.functions.invoke('sync-products', { body: { action, ...(extra || {}) } });
+    if (error) {
+      let m = error.message;
+      try { const j = await error.context.json(); if (j && j.message) m = j.message; } catch (_) {}
+      return { ok: false, message: m };
+    }
+    if (!data || data.ok === false) return { ok: false, message: (data && data.message) || 'رد غير متوقع' };
+    return { ok: true, siteRate: data.siteRate };
+  } catch (e) { return { ok: false, message: e.message }; }
+}
+const pushRateToSite = (val) => callSiteRate('setRate', { rate: val });
+
+function showSiteRateStatus(siteRate, err) {
+  const el = $('#usd-rate-site-status'), btn = $('#usd-rate-site-btn');
+  if (!el) return;
+  if (err || !(siteRate > 0)) {
+    el.style.color = 'var(--orange)'; el.textContent = '⚠ ما قدرت أقرأ سعر الموقع' + (err ? ': ' + err : '');
+    btn.style.display = CURRENT_USD_RATE > 0 ? '' : 'none';
+  } else if (CURRENT_USD_RATE > 0 && Math.abs(siteRate - CURRENT_USD_RATE) > 0.0001) {
+    el.style.color = 'var(--red)'; el.textContent = `⚠ الموقع على ${siteRate} ونقطة البيع على ${CURRENT_USD_RATE} - مو متطابقين`;
+    btn.style.display = '';
+  } else {
+    el.style.color = 'var(--green)'; el.textContent = `✅ الموقع على نفس السعر (${siteRate})`;
+    btn.style.display = 'none';
+  }
+}
+
+async function checkSiteRate() {
+  const el = $('#usd-rate-site-status'); if (!el) return;
+  el.style.color = 'var(--muted)'; el.textContent = 'عم يفحص سعر الموقع...';
+  const r = await callSiteRate('getRate');
+  showSiteRateStatus(r.ok ? r.siteRate : null, r.ok ? null : r.message);
+}
+
+$('#usd-rate-site-btn').addEventListener('click', async () => {
+  if (!(CURRENT_USD_RATE > 0)) return;
+  if (!confirm(`بعت سعر الصرف ${CURRENT_USD_RATE} للموقع؟`)) return;
+  const el = $('#usd-rate-site-status'); el.style.color = 'var(--muted)'; el.textContent = 'عم يبعت...';
+  const r = await pushRateToSite(CURRENT_USD_RATE);
+  showSiteRateStatus(r.ok ? r.siteRate : null, r.ok ? null : r.message);
 });
 
 async function loadProducts() {
