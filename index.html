@@ -1321,7 +1321,7 @@
     <section id="tab-fbposts" class="tab-panel">
       <div class="card">
         <h2>📣 منشورات صفحة فيسبوك</h2>
-        <p class="chart-note" style="margin-bottom:10px;">البوت بيجهّز مسودات منشورات من منتجات الموقع. راجع النص، علّم "موافقة"، وبينزل بوقته على صفحة الفيس تلقائيًا (أو اضغط "انشر الآن").</p>
+        <p class="chart-note" style="margin-bottom:10px;">البوت بيجهّز مسودات منشورات من منتجات الموقع. راجع النص وعدّله، بعدين "نسخ النص" و"تنزيل الصورة" وانشرهم من Meta Business Suite (أو من صفحتك مباشرة). النشر التلقائي بيشتغل لما تنربط الصفحة.</p>
         <div id="fb-status-chips" style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;"></div>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           <button class="btn secondary small" id="fb-refresh-btn">🔄 تحديث</button>
@@ -2017,19 +2017,25 @@ function renderFbList() {
         <textarea class="fb-text" ${dis}>${escapeHtml(p.text)}</textarea>
         <div class="fb-row">
           <label style="font-size:13px;">الوقت <input type="time" class="fb-time" value="${escapeAttr(p.time)}" ${dis}></label>
-          <label style="font-size:14px; display:flex; gap:5px; align-items:center;"><input type="checkbox" class="fb-approve" ${p.approved ? 'checked' : ''} ${dis}> موافقة</label>
+          ${fbStatus && fbStatus.fbConfigured ? `<label style="font-size:14px; display:flex; gap:5px; align-items:center;"><input type="checkbox" class="fb-approve" ${p.approved ? 'checked' : ''} ${dis}> موافقة</label>` : '<input type="checkbox" class="fb-approve" style="display:none;">'}
         </div>
         ${p.result ? `<div style="font-size:12px; color:var(--muted); word-break:break-all;">${/^https?:/.test(p.result) ? `<a href="${escapeAttr(p.result)}" target="_blank" rel="noopener">فتح المنشور على فيسبوك</a>` : escapeHtml(p.result)}</div>` : ''}
+        <div class="fb-row">
+          <button class="btn small fb-copy" style="background:#1877f2;">📋 نسخ النص</button>
+          <button class="btn small fb-dl" style="background:#1877f2;">⬇ تنزيل الصورة</button>
+          <button class="btn small fb-share" style="background:#1877f2; display:none;">📤 مشاركة</button>
+        </div>
         ${locked ? '' : `<div class="fb-row">
           <button class="btn small fb-save">💾 حفظ</button>
           <button class="btn secondary small fb-regen">✨ نص جديد</button>
-          <button class="btn small fb-now" style="background:#1877f2;">🚀 انشر الآن</button>
+          ${fbStatus && fbStatus.fbConfigured ? '<button class="btn small fb-now" style="background:#1877f2;">🚀 انشر الآن</button>' : ''}
           <button class="btn danger small fb-cancel">🗑 إلغاء</button>
         </div>`}
       </div>
     </div>`;
   });
   box.innerHTML = html;
+  if (navigator.canShare && navigator.share) box.querySelectorAll('.fb-share').forEach(b => { b.style.display = ''; });
 }
 
 async function loadFbPosts() {
@@ -2040,6 +2046,40 @@ async function loadFbPosts() {
     renderFbList(); fbSetMsg('');
   } catch (e) {
     fbSetMsg('❌ ' + e.message + '\n(لو الرسالة عن "نوع غير معروف": لازم تحدّث Apps Script ودالة sync-products)', 'var(--red)');
+  }
+}
+
+// ---- النشر اليدوي (Meta Business Suite): نسخ النص + تنزيل/مشاركة الصورة ----
+async function fbCopyText(txt) {
+  try { await navigator.clipboard.writeText(txt); return true; } catch (_) {}
+  const ta = document.createElement('textarea');
+  ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) {}
+  ta.remove();
+  return ok;
+}
+
+async function fbFetchImageFile(url, name) {
+  const r = await fetch(url, { mode: 'cors' });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const blob = await r.blob();
+  const ext = (blob.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
+  return new File([blob], (name || 'trend-post') + '.' + ext, { type: blob.type || 'image/jpeg' });
+}
+
+async function fbDownloadImage(url, name) {
+  try {
+    const file = await fbFetchImageFile(url, name);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(file); a.download = file.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    return true;
+  } catch (_) {
+    window.open(url, '_blank', 'noopener');     // المتصفح منع التنزيل المباشر: بنفتح الصورة وبتحفظها (ضغطة مطوّلة / كليك يمين)
+    return false;
   }
 }
 
@@ -2065,6 +2105,31 @@ $('#fb-list').addEventListener('click', async (ev) => {
   const time = card.querySelector('.fb-time').value;
   const approved = card.querySelector('.fb-approve').checked;
   const name = card.querySelector('b').textContent;
+  const post = fbPosts.find(p => p.id === id) || {};
+  if (btn.classList.contains('fb-copy')) {
+    fbSetMsg((await fbCopyText(text)) ? '✅ اننسخ النص - الصقه ببوست فيسبوك/انستغرام' : '⚠ ما قدرت أنسخ - حدّد النص وانسخه يدويًا', 'var(--green)');
+    return;
+  }
+  if (btn.classList.contains('fb-dl')) {
+    btn.disabled = true; fbSetMsg('عم ينزّل الصورة...');
+    const ok = await fbDownloadImage(post.image, 'trend-' + (post.date || '') + '-' + (post.time || '').replace(':', ''));
+    fbSetMsg(ok ? '✅ انحفظت الصورة بالتنزيلات' : 'فتحت الصورة بتبويب جديد - احفظها منه', ok ? 'var(--green)' : 'var(--orange)');
+    btn.disabled = false;
+    return;
+  }
+  if (btn.classList.contains('fb-share')) {
+    btn.disabled = true;
+    try {
+      const file = await fbFetchImageFile(post.image, 'trend-post');
+      const data = { files: [file], text };
+      if (navigator.canShare && !navigator.canShare(data)) throw new Error('unsupported');
+      await navigator.share(data);
+    } catch (e) {
+      if (e && e.name !== 'AbortError') fbSetMsg('⚠ المشاركة غير مدعومة هون - استعمل "نسخ النص" و"تنزيل الصورة"', 'var(--orange)');
+    }
+    btn.disabled = false;
+    return;
+  }
   btn.disabled = true;
   try {
     if (btn.classList.contains('fb-save')) {
