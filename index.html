@@ -1377,65 +1377,6 @@
       </div>
       <div id="settings-content" style="display:none;">
         <div class="card">
-          <h2>📦 نقل أصناف مختارة لفرع تاني</h2>
-          <p style="font-size:13px; color:var(--muted); margin-top:0;">
-            لتوزيع المخزون وقت افتتاح فرع جديد. بتختار الأصناف وكم قطعة من كل وحدة.
-            الصنف الموجود بالفرع الهدف بتنضاف الكمية لسطره (والكلفة بتنحسب متوسط مرجّح)،
-            وغير الموجود بينعمل له سطر جديد بنفس السعر والعملة.
-            <b>الصنف ما بينحذف من هون</b> حتى لو انتقلت كل كميته - بيضل بكمية صفر.
-          </p>
-          <div class="form-grid">
-            <div class="field">
-              <label>انقل من "<span id="xfer-from-name">-</span>" إلى:</label>
-              <select id="xfer-target-branch"></select>
-            </div>
-            <div class="field">
-              <label>التصنيف:</label>
-              <select id="xfer-category"><option value="">كل التصنيفات</option></select>
-            </div>
-          </div>
-          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:8px 0;">
-            <input type="text" id="xfer-search" placeholder="🔍 دوّر باسم الصنف"
-                   style="flex:1; min-width:160px; padding:7px; border-radius:8px; border:1px solid var(--border);">
-            <label style="display:flex; align-items:center; gap:5px; font-size:13px;">
-              <input type="checkbox" id="xfer-slow-only"> الراكدة بس
-            </label>
-            <input type="number" id="xfer-slow-days" value="60" min="7" title="عدد أيام الركود"
-                   style="width:70px; padding:7px; border-radius:8px; border:1px solid var(--border);">
-            <span id="xfer-slow-status" style="font-size:12px; color:var(--muted);"></span>
-          </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
-            <button type="button" class="btn secondary tiny" id="xfer-pick-all">✔ اختار كل المعروض (نص الكمية)</button>
-            <button type="button" class="btn secondary tiny" id="xfer-clear">✖ فضّي الاختيار</button>
-          </div>
-          <div id="xfer-summary" style="padding:9px 12px; border:1px solid var(--border); border-radius:8px;
-               background:var(--bg2, #fafafa); font-size:13px; margin-bottom:8px;">ما اخترت أي صنف بعد</div>
-          <div id="xfer-warn" style="font-size:12px; color:var(--orange); margin-bottom:8px;"></div>
-          <div style="overflow:auto; max-height:420px; border:1px solid var(--border); border-radius:8px;">
-            <table>
-              <thead><tr>
-                <th style="width:34px;"></th><th>الصنف</th><th>التصنيف</th>
-                <th>متوفر</th><th>ينتقل</th><th>بالفرع الهدف</th>
-              </tr></thead>
-              <tbody id="xfer-list"></tbody>
-            </table>
-          </div>
-          <button type="button" class="btn block" id="xfer-apply-btn" style="margin-top:10px;">📦 نقل الأصناف المختارة</button>
-          <div id="xfer-status" style="margin-top:8px; font-size:13px; white-space:pre-line;"></div>
-          <div id="xfer-report" style="margin-top:8px; font-size:12.5px; line-height:1.9;"></div>
-        </div>
-        <div class="card">
-          <h2>🔀 نقل كل منتجات هاد الفرع لفرع تاني</h2>
-          <p style="font-size:13px; color:var(--muted); margin-top:0;">مفيد وقت إغلاق فرع ودمجه بفرع تاني عشان يصير محل واحد - بينقل كل المنتجات (بكمياتها وأسعارها) للفرع المختار، ويفضى هاد الفرع منها.</p>
-          <div class="form-grid">
-            <div class="field">
-              <label>انقل منتجات "<span id="move-from-branch-name">-</span>" إلى:</label>
-              <select id="move-target-branch"></select>
-            </div>
-          </div>
-          <button class="btn danger" id="move-products-btn">🔀 نقل كل المنتجات الآن</button>
-        </div>
-        <div class="card">
           <h2>💱 اربط كل الأسعار بسعر الصرف</h2>
           <p style="font-size:13px; color:var(--muted); margin-top:0;">
             بيحوّل منتجات <b>الليرة</b> لتسعير <b>دولار</b> (السعر الحالي ÷ سعر الصرف)، فتصير
@@ -1671,7 +1612,7 @@ function setupUIForRole() {
 
   const picker = $('#branch-picker');
   if (currentProfile.role === 'owner') {
-    picker.style.display = 'inline-block';
+    picker.style.display = branches.length > 1 ? 'inline-block' : 'none';   // فرع واحد = ما في داعي للمبدّل
     picker.innerHTML = branches.map(b => `<option value="${b.id}">${b.name}</option>`).join('');
     picker.value = activeBranchId;
     $$('.owner-only').forEach(el => el.style.display = '');
@@ -1689,322 +1630,11 @@ $('#branch-picker').addEventListener('change', async (e) => {
   await refreshAll();
 });
 
-// ---------------- نقل منتجات بين الفروع (صاحب المحل) ----------------
-async function renderMoveBranchPicker() {
-  renderXferBranchPicker();
-  await loadXferTargetProducts();
-  renderXferList();
-  const targetSelect = $('#move-target-branch');
-  if (!targetSelect) return;
-  const others = branches.filter(b => b.id !== activeBranchId);
-  targetSelect.innerHTML = others.map(b => `<option value="${b.id}">${escapeHtml(b.name)}</option>`).join('') || '<option value="">لا يوجد فرع تاني</option>';
+// (تم إلغاء النقل بين الفروع - صار عندك فرع واحد)
+function renderMoveBranchPicker() {
   const currentBranchName = (branches.find(b => b.id === activeBranchId) || {}).name || '-';
-  $('#move-from-branch-name').textContent = currentBranchName;
   if ($('#sync-branch-name')) $('#sync-branch-name').textContent = currentBranchName;
 }
-
-// ================= نقل أصناف مختارة لفرع تاني =================
-// الفرق عن "نقل كل المنتجات" تحت: هداك بينقل سطر المنتج نفسه (بيفضّي الفرع - لإغلاق فرع ودمجه)،
-// وهاد بينقل كميات مختارة (بيخلي الصنف موجود بالفرعين - لافتتاح فرع وتوزيع المخزون).
-let xferTargetProducts = [];     // منتجات الفرع الهدف (للدمج بالاسم ومقارنة الأسعار)
-let xferSel = {};                // productId -> الكمية المختارة للنقل
-let xferSoldIds = null;          // Set لمعرفات الأصناف يلي انباعت خلال مدة الركود (null = ما انحسبت)
-
-function xferTargetId() { return ($('#xfer-target-branch') || {}).value || ''; }
-
-// الصنف المقابل بالفرع الهدف - نفس منطق منع التكرار المستعمل بالفواتير
-function xferMatchInTarget(p) {
-  const n = normalizeProductName(p.name);
-  return xferTargetProducts.find(t => normalizeProductName(t.name) === n) || null;
-}
-
-async function loadXferTargetProducts() {
-  const tid = xferTargetId();
-  xferTargetProducts = [];
-  if (!tid) return;
-  const { data, error } = await supabase.from('products').select('*').eq('branch_id', tid);
-  if (error) { $('#xfer-status').textContent = '⚠ تعذّر قراءة منتجات الفرع الهدف: ' + error.message; return; }
-  xferTargetProducts = data || [];
-}
-
-function renderXferBranchPicker() {
-  const sel = $('#xfer-target-branch');
-  if (!sel) return;
-  const others = (branches || []).filter(b => b.id !== activeBranchId);
-  const keep = sel.value;
-  sel.innerHTML = others.map(b => `<option value="${escapeAttr(b.id)}">${escapeHtml(b.name)}</option>`).join('')
-    || '<option value="">لا يوجد فرع تاني</option>';
-  if (keep && others.some(b => b.id === keep)) sel.value = keep;
-  const from = (branches || []).find(b => b.id === activeBranchId);
-  $('#xfer-from-name').textContent = from ? from.name : '-';
-
-  const cats = [...new Set((productsCache || []).map(p => (p.category || '').trim()).filter(Boolean))].sort();
-  const catSel = $('#xfer-category');
-  const keepCat = catSel.value;
-  catSel.innerHTML = '<option value="">كل التصنيفات</option>' +
-    cats.map(c => `<option value="${escapeAttr(c)}">${escapeHtml(c)}</option>`).join('');
-  if (keepCat && cats.includes(keepCat)) catSel.value = keepCat;
-}
-
-function xferVisibleProducts() {
-  const q = normalizeProductName(($('#xfer-search').value || '').trim());
-  const cat = $('#xfer-category').value;
-  const slowOnly = $('#xfer-slow-only').checked;
-  return (productsCache || []).filter((p) => {
-    if (Number(p.quantity) <= 0) return false;                       // ما في شي ننقله
-    if (cat && (p.category || '').trim() !== cat) return false;
-    if (q && !normalizeProductName(p.name).includes(q)) return false;
-    if (slowOnly && xferSoldIds && xferSoldIds.has(p.id)) return false;
-    return true;
-  }).sort((a, b) => a.name.localeCompare(b.name, 'ar'));
-}
-
-function renderXferSummary() {
-  const ids = Object.keys(xferSel).filter(id => xferSel[id] > 0);
-  const box = $('#xfer-summary');
-  if (!ids.length) { box.textContent = 'ما اخترت أي صنف بعد'; $('#xfer-warn').innerHTML = ''; return; }
-  let pieces = 0, value = 0;
-  const priceDiff = [];
-  ids.forEach((id) => {
-    const p = productsCache.find(x => x.id === id);
-    if (!p) return;
-    const qty = xferSel[id];
-    pieces += qty;
-    value += productCost(p) * qty;
-    const t = xferMatchInTarget(p);
-    // فرق أكتر من 5% بسعر البيع بين الفرعين - منبّه مو مانع
-    if (t && Math.abs(productSell(t) - productSell(p)) > productSell(p) * 0.05) {
-      priceDiff.push(`${p.name} (هون ${productSell(p).toFixed(0)} / هناك ${productSell(t).toFixed(0)})`);
-    }
-  });
-  box.innerHTML = `<b>${ids.length}</b> صنف · <b>${pieces}</b> قطعة · قيمتها بسعر الشراء <b>${value.toFixed(0)}</b> ل.س`;
-  $('#xfer-warn').innerHTML = priceDiff.length
-    ? `⚠ ${priceDiff.length} صنف سعر بيعه بالفرع الهدف مختلف - سعر الفرع الهدف هو يلي بيضل شغّال:<br>${priceDiff.map(escapeHtml).join('<br>')}`
-    : '';
-}
-
-function renderXferList() {
-  const rows = xferVisibleProducts();
-  $('#xfer-list').innerHTML = rows.map((p) => {
-    const sel = xferSel[p.id] || 0;
-    const t = xferMatchInTarget(p);
-    const tgtNote = !xferTargetId() ? '-'
-      : (t ? `<span style="color:var(--muted);">موجود · ${t.quantity} قطعة</span>`
-           : '<span style="color:var(--green);">صنف جديد</span>');
-    return `<tr>
-      <td><input type="checkbox" class="xfer-chk" data-id="${escapeAttr(p.id)}" ${sel > 0 ? 'checked' : ''}></td>
-      <td>${escapeHtml(p.name)}</td>
-      <td style="color:var(--muted);">${escapeHtml(p.category || '-')}</td>
-      <td>${p.quantity}</td>
-      <td style="white-space:nowrap;">
-        <input type="number" class="xfer-qty" data-id="${escapeAttr(p.id)}" min="0" max="${p.quantity}"
-               value="${sel}" style="width:62px;">
-        <button type="button" class="btn tiny secondary xfer-all" data-id="${escapeAttr(p.id)}"
-                style="padding:1px 6px;">الكل</button>
-      </td>
-      <td>${tgtNote}</td>
-    </tr>`;
-  }).join('') || '<tr><td colspan="6" class="empty">ما في أصناف مطابقة</td></tr>';
-  renderXferSummary();
-}
-
-// ——— أحداث الاختيار ———
-$('#xfer-list')?.addEventListener('change', (e) => {
-  const id = e.target.dataset.id;
-  if (!id) return;
-  const p = productsCache.find(x => x.id === id);
-  if (!p) return;
-  if (e.target.classList.contains('xfer-chk')) {
-    if (e.target.checked) xferSel[id] = xferSel[id] > 0 ? xferSel[id] : Number(p.quantity);
-    else delete xferSel[id];
-    renderXferList();
-  } else if (e.target.classList.contains('xfer-qty')) {
-    const v = Math.max(0, Math.min(Number(p.quantity), parseInt(e.target.value, 10) || 0));
-    if (v > 0) xferSel[id] = v; else delete xferSel[id];
-    e.target.value = v;
-    const chk = document.querySelector(`.xfer-chk[data-id="${CSS.escape(id)}"]`);
-    if (chk) chk.checked = v > 0;
-    renderXferSummary();
-  }
-});
-$('#xfer-list')?.addEventListener('click', (e) => {
-  const btn = e.target.closest('.xfer-all');
-  if (!btn) return;
-  const p = productsCache.find(x => x.id === btn.dataset.id);
-  if (!p) return;
-  xferSel[p.id] = Number(p.quantity);
-  renderXferList();
-});
-$('#xfer-search')?.addEventListener('input', renderXferList);
-$('#xfer-category')?.addEventListener('change', renderXferList);
-$('#xfer-target-branch')?.addEventListener('change', async () => {
-  $('#xfer-status').textContent = '⏳ عم يقرا منتجات الفرع الهدف...';
-  await loadXferTargetProducts();
-  $('#xfer-status').textContent = '';
-  renderXferList();
-});
-$('#xfer-pick-all')?.addEventListener('click', () => {
-  // نص الكمية هو التوزيع الأكثر منطقية لافتتاح فرع - وبيضل قابل للتعديل سطر سطر
-  xferVisibleProducts().forEach((p) => {
-    const half = Math.floor(Number(p.quantity) / 2);
-    if (half > 0) xferSel[p.id] = half;
-  });
-  renderXferList();
-});
-$('#xfer-clear')?.addEventListener('click', () => { xferSel = {}; renderXferList(); });
-
-// فلتر الركود - بيحسب الأصناف يلي انباعت خلال المدة، والباقي هو الراكد
-$('#xfer-slow-only')?.addEventListener('change', async () => {
-  const on = $('#xfer-slow-only').checked;
-  const st = $('#xfer-slow-status');
-  if (!on) { st.textContent = ''; renderXferList(); return; }
-  const days = Math.max(7, parseInt($('#xfer-slow-days').value, 10) || 60);
-  st.textContent = '⏳ عم يحسب...';
-  const since = new Date(Date.now() - days * 86400000).toISOString();
-  const { data, error } = await supabase
-    .from('sale_items')
-    .select('product_id, sales!inner(branch_id, status, sale_date)')
-    .eq('sales.branch_id', activeBranchId).eq('sales.status', 'completed')
-    .gte('sales.sale_date', since);
-  if (error) { st.textContent = '❌ ' + error.message; $('#xfer-slow-only').checked = false; return; }
-  xferSoldIds = new Set((data || []).map(r => r.product_id).filter(Boolean));
-  st.textContent = `ما انباع من ${days} يوم`;
-  renderXferList();
-});
-$('#xfer-slow-days')?.addEventListener('change', () => {
-  if ($('#xfer-slow-only').checked) { xferSoldIds = null; $('#xfer-slow-only').checked = false; $('#xfer-slow-status').textContent = ''; renderXferList(); }
-});
-
-// ——— التنفيذ ———
-// كل صنف بينتقل بخطوتين: نقص من المصدر ثم زيادة بالهدف. ما في معاملة واحدة من المتصفح،
-// فمنستعمل "قارن ثم بدّل": منقرا الكمية الحالية ومنكتب بشرط إنها ما تغيّرت. هيك بيعة
-// صارت بنفس اللحظة ما بتنمسح. ولو فشلت خطوة الهدف، منرجّع الكمية للمصدر فورًا.
-async function xferApplyOne(p, qty, targetId, rate) {
-  const tgt = xferMatchInTarget(p);
-  const srcIsUsd = p.price_currency === 'usd';
-  const tgtIsUsd = tgt ? tgt.price_currency === 'usd' : srcIsUsd;
-  if ((srcIsUsd || tgtIsUsd) && !(rate > 0)) {
-    return { ok: false, msg: 'ما في سعر صرف محفوظ وهاد الصنف مسعّر بالدولار' };
-  }
-
-  // 1) نقص من المصدر بشرط إنه الكمية ما تغيّرت
-  const { data: fresh, error: readErr } = await supabase
-    .from('products').select('quantity').eq('id', p.id).maybeSingle();
-  if (readErr || !fresh) return { ok: false, msg: 'تعذّر قراءة الكمية الحالية' };
-  const nowQty = Number(fresh.quantity) || 0;
-  if (nowQty < qty) return { ok: false, msg: `الكمية المتوفرة صارت ${nowQty} بس` };
-
-  const { data: decRows, error: decErr } = await supabase.from('products')
-    .update({ quantity: nowQty - qty }).eq('id', p.id).eq('quantity', nowQty).select('id');
-  if (decErr) return { ok: false, msg: decErr.message };
-  if (!decRows || !decRows.length) return { ok: false, msg: 'الكمية تغيّرت أثناء النقل - أعد المحاولة' };
-
-  // 2) زيادة بالفرع الهدف
-  try {
-    if (tgt) {
-      const { data: tFresh, error: tReadErr } = await supabase
-        .from('products').select('quantity').eq('id', tgt.id).maybeSingle();
-      if (tReadErr || !tFresh) throw new Error('تعذّر قراءة الصنف بالفرع الهدف');
-      const tQty = Number(tFresh.quantity) || 0;
-      // المتوسط المرجّح بالليرة ثم الرجوع لعملة صنف الفرع الهدف
-      const srcCostSyp = productCost(p);
-      const tgtCostSyp = productCost(tgt);
-      const wAvgSyp = tQty > 0 ? ((tQty * tgtCostSyp) + (qty * srcCostSyp)) / (tQty + qty) : srcCostSyp;
-      const newCost = tgtIsUsd ? wAvgSyp / rate : wAvgSyp;
-      const { data: incRows, error: incErr } = await supabase.from('products')
-        .update({ quantity: tQty + qty, cost_price: newCost })   // سعر البيع تبع الفرع الهدف ما منلمسه
-        .eq('id', tgt.id).eq('quantity', tQty).select('id');
-      if (incErr) throw new Error(incErr.message);
-      if (!incRows || !incRows.length) throw new Error('كمية الصنف بالفرع الهدف تغيّرت - أعد المحاولة');
-      tgt.quantity = tQty + qty;
-      tgt.cost_price = newCost;
-    } else {
-      const { data: created, error: insErr } = await supabase.from('products').insert({
-        branch_id: targetId,
-        name: p.name,
-        category: p.category || null,
-        cost_price: p.cost_price,
-        sell_price: p.sell_price,
-        price_currency: p.price_currency || 'syp',
-        quantity: qty,
-        min_quantity: p.min_quantity != null ? p.min_quantity : 3,
-      }).select().single();
-      if (insErr) throw new Error(insErr.message);
-      if (created) xferTargetProducts.push(created);
-    }
-  } catch (err) {
-    // تراجع: منرجّع الكمية للمصدر حتى ما تضيع قطع من المخزون
-    const { error: rbErr } = await supabase.from('products')
-      .update({ quantity: nowQty }).eq('id', p.id).eq('quantity', nowQty - qty);
-    return { ok: false, msg: err.message + (rbErr ? ' — ⚠ وفشل التراجع كمان، راجع كمية الصنف يدويًا' : ' (انرجّعت الكمية)') };
-  }
-
-  p.quantity = nowQty - qty;
-  return { ok: true };
-}
-
-$('#xfer-apply-btn')?.addEventListener('click', async () => {
-  const targetId = xferTargetId();
-  const statusEl = $('#xfer-status');
-  const reportEl = $('#xfer-report');
-  reportEl.innerHTML = '';
-  if (!targetId) { statusEl.textContent = '⚠ ما في فرع هدف'; return; }
-
-  const picks = Object.keys(xferSel)
-    .map(id => ({ p: productsCache.find(x => x.id === id), qty: xferSel[id] }))
-    .filter(x => x.p && x.qty > 0);
-  if (!picks.length) { statusEl.textContent = '⚠ ما اخترت أي صنف'; return; }
-
-  const toName = ((branches || []).find(b => b.id === targetId) || {}).name || 'الفرع المختار';
-  const pieces = picks.reduce((s, x) => s + x.qty, 0);
-  const value = picks.reduce((s, x) => s + productCost(x.p) * x.qty, 0);
-  const newOnes = picks.filter(x => !xferMatchInTarget(x.p)).length;
-  if (!confirm(`نقل ${picks.length} صنف (${pieces} قطعة) إلى "${toName}"؟\n\n` +
-      `· ${newOnes} صنف رح ينعمل جديد هناك، و${picks.length - newOnes} رح تنضاف لأصناف موجودة\n` +
-      `· قيمتها بسعر الشراء: ${value.toFixed(0)} ل.س\n` +
-      `· الكميات بتنقص من "${$('#xfer-from-name').textContent}" وبتزيد هناك`)) return;
-
-  $('#xfer-apply-btn').disabled = true;
-  const rate = Number(CURRENT_USD_RATE) || 0;
-  const done = [], failed = [];
-  for (let i = 0; i < picks.length; i++) {
-    statusEl.textContent = `⏳ عم ينقل... (${i + 1} من ${picks.length}) - ${picks[i].p.name}`;
-    const r = await xferApplyOne(picks[i].p, picks[i].qty, targetId, rate);
-    if (r.ok) { done.push(picks[i]); delete xferSel[picks[i].p.id]; }
-    else failed.push({ name: picks[i].p.name, msg: r.msg });
-  }
-
-  // سجل للفرعين - حتى يبين النقل بسجل الحركات من الجهتين
-  if (done.length) {
-    const donePieces = done.reduce((s, x) => s + x.qty, 0);
-    const doneValue = done.reduce((s, x) => s + productCost(x.p) * x.qty, 0);
-    const names = done.slice(0, 8).map(x => `${x.p.name} (${x.qty})`).join('، ')
-      + (done.length > 8 ? ` و${done.length - 8} غيرهم` : '');
-    const fromName = $('#xfer-from-name').textContent;
-    await supabase.from('activity_log').insert([
-      { branch_id: activeBranchId, action_type: 'branch_transfer_out',
-        description: `نقل ${done.length} صنف (${donePieces} قطعة) إلى "${toName}": ${names}`,
-        amount: doneValue, performed_by: currentProfile ? currentProfile.id : null },
-      { branch_id: targetId, action_type: 'branch_transfer_in',
-        description: `استلام ${done.length} صنف (${donePieces} قطعة) من "${fromName}": ${names}`,
-        amount: doneValue, performed_by: currentProfile ? currentProfile.id : null },
-    ]);
-  }
-
-  statusEl.style.color = failed.length ? 'var(--orange)' : 'var(--green)';
-  statusEl.textContent = failed.length
-    ? `انتقل ${done.length} صنف، وفشل ${failed.length}`
-    : `✅ انتقل ${done.length} صنف (${done.reduce((s, x) => s + x.qty, 0)} قطعة) إلى "${toName}"`;
-  if (failed.length) {
-    reportEl.innerHTML = '<b style="color:var(--red);">الأصناف يلي ما انتقلت:</b><br>' +
-      failed.map(f => `• ${escapeHtml(f.name)} — ${escapeHtml(f.msg)}`).join('<br>');
-  }
-  $('#xfer-apply-btn').disabled = false;
-  await loadProducts();
-  await loadXferTargetProducts();
-  renderXferList();
-  if (typeof loadActivityLog === 'function') await loadActivityLog();
-});
 
 function renderEmployeeBranchPicker() {
   const sel = $('#emp-branch');
@@ -2013,24 +1643,6 @@ function renderEmployeeBranchPicker() {
   sel.innerHTML = branches.map(b => `<option value="${b.id}">${escapeHtml(b.name)}</option>`).join('') || '<option value="">لا يوجد فروع</option>';
   if (currentVal && branches.some(b => b.id === currentVal)) sel.value = currentVal;
 }
-
-$('#move-products-btn').addEventListener('click', async () => {
-  const targetId = $('#move-target-branch').value;
-  if (!targetId) { alert('ما في فرع تاني تنقل له'); return; }
-  const fromName = (branches.find(b => b.id === activeBranchId) || {}).name || 'هاد الفرع';
-  const toName = (branches.find(b => b.id === targetId) || {}).name || 'الفرع المختار';
-  const count = productsCache.length;
-  if (!count) { alert('ما في منتجات بهاد الفرع لنقلها'); return; }
-
-  const ok = confirm(`متأكد تريد نقل كل منتجات "${fromName}" (${count} منتج) إلى "${toName}"؟\nبعدها "${fromName}" ما يضل فيه أي منتجات. هاد الإجراء لا يمكن التراجع عنه.`);
-  if (!ok) return;
-
-  const { error } = await supabase.from('products').update({ branch_id: targetId }).eq('branch_id', activeBranchId);
-  if (error) { alert('صار خطأ: ' + error.message); return; }
-
-  alert(`تم نقل ${count} منتج إلى "${toName}" بنجاح ✅`);
-  await loadProducts();
-});
 
 // ================= عروض المكياج اليومية =================
 // بيختار أصناف من قسم المكياج، بالأولوية للأصناف الواقفة من زمان،
@@ -6490,19 +6102,33 @@ let reportUnlocked = false;
 // التحقق من كلمة سر التقرير - مشترك بين تبويب التقرير وتبويب الرسوم
 async function verifyReportPassword(entered, errBox) {
   errBox.textContent = '';
-  const { data, error } = await supabase.from('settings').select('*').eq('branch_id', activeBranchId).eq('key', 'report_password').maybeSingle();
-  if (error) { errBox.textContent = 'خطأ: ' + error.message; return; }
+  const ok = await checkAppPassword('report', entered, errBox, 'كلمة سر التقرير');
+  if (ok) await unlockReport();
+}
 
-  if (!data) {
-    if (!entered) { errBox.textContent = 'اكتب كلمة سر لتعيينها أول مرة'; return; }
-    const { error: insErr } = await supabase.from('settings').insert({ branch_id: activeBranchId, key: 'report_password', value: entered });
-    if (insErr) { errBox.textContent = 'خطأ: ' + insErr.message; return; }
-    alert('تم تعيين كلمة سر التقرير لأول مرة لهاد الفرع - احفظها منيح.');
-    await unlockReport();
-    return;
+// التحقق من كلمات السر على الخادم (ما بتنقرا ولا بتنرجع للمتصفح أبداً)
+// kind: 'report' | 'settings'
+async function checkAppPassword(kind, entered, errBox, label) {
+  const { data, error } = await supabase.rpc('verify_app_password', {
+    p_branch_id: activeBranchId, p_kind: kind, p_password: entered || ''
+  });
+  if (error) { errBox.textContent = 'خطأ: ' + error.message; return false; }
+
+  if (data === 'not_set') {
+    if (!(currentProfile && currentProfile.role === 'owner')) {
+      errBox.textContent = 'ما في ' + label + ' لهاد الفرع - لازم المالك يعيّنها';
+      return false;
+    }
+    if (!entered || entered.length < 4) { errBox.textContent = 'اكتب كلمة سر (4 خانات على الأقل) لتعيينها أول مرة'; return false; }
+    const { error: setErr } = await supabase.rpc('set_app_password', {
+      p_branch_id: activeBranchId, p_kind: kind, p_password: entered
+    });
+    if (setErr) { errBox.textContent = 'خطأ: ' + setErr.message; return false; }
+    alert('تم تعيين ' + label + ' لأول مرة لهاد الفرع - احفظها منيح.');
+    return true;
   }
-  if (data.value !== entered) { errBox.textContent = 'كلمة السر غلط'; return; }
-  await unlockReport();
+  if (data !== 'ok') { errBox.textContent = 'كلمة السر غلط'; return false; }
+  return true;
 }
 
 $('#report-unlock-btn').addEventListener('click', () => {
@@ -6546,19 +6172,8 @@ $('#settings-unlock-btn').addEventListener('click', async () => {
   const entered = $('#settings-password-input').value;
   const errBox = $('#settings-password-error');
   errBox.textContent = '';
-  const { data, error } = await supabase.from('settings').select('*').eq('branch_id', activeBranchId).eq('key', 'settings_password').maybeSingle();
-  if (error) { errBox.textContent = 'خطأ: ' + error.message; return; }
-
-  if (!data) {
-    if (!entered) { errBox.textContent = 'اكتب كلمة سر لتعيينها أول مرة'; return; }
-    const { error: insErr } = await supabase.from('settings').insert({ branch_id: activeBranchId, key: 'settings_password', value: entered });
-    if (insErr) { errBox.textContent = 'خطأ: ' + insErr.message; return; }
-    alert('تم تعيين كلمة سر "ضبط البرنامج" لأول مرة لهاد الفرع - احفظها منيح.');
-    unlockSettings();
-    return;
-  }
-  if (data.value !== entered) { errBox.textContent = 'كلمة السر غلط'; return; }
-  unlockSettings();
+  const ok = await checkAppPassword('settings', entered, errBox, 'كلمة سر "ضبط البرنامج"');
+  if (ok) unlockSettings();
 });
 
 function unlockSettings() {
