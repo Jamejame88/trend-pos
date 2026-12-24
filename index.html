@@ -453,6 +453,9 @@
             <button type="button" class="btn secondary" id="scan-search-btn">📷 مسح</button>
           </div>
           <div id="category-filter-row" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px;"></div>
+          <label style="display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); margin-bottom:8px;">
+            <input type="checkbox" id="sale-show-soldout" style="width:auto;"> عرض المنتجات النافدة <span id="sale-soldout-count"></span>
+          </label>
           <div id="sale-products-list"></div>
         </div>
       </div>
@@ -592,6 +595,14 @@
         <h2>قائمة المنتجات (الفرع الحالي)</h2>
         <input type="text" id="admin-products-search" placeholder="🔍 بحث بالاسم / الرقم المتسلسل / الباركود / التصنيف...">
         <div id="admin-category-filter-row" style="display:flex; flex-wrap:wrap; gap:6px; margin:10px 0;"></div>
+        <div style="margin-bottom:8px;">
+          <select id="admin-stock-filter" style="width:auto;">
+            <option value="available">المتوفرة فقط (إخفاء النافدة)</option>
+            <option value="all">الكل</option>
+            <option value="soldout">النافدة فقط (رصيد صفر)</option>
+          </select>
+          <span id="admin-stock-filter-count" style="color:var(--muted); font-size:13px; margin-right:8px;"></span>
+        </div>
         <div style="max-height:60vh; overflow-y:auto; overflow-x:auto;">
           <table>
             <thead><tr><th>الرقم</th><th>الاسم</th><th>التصنيف</th><th>سعر الشراء</th><th>آخر سعر شراء</th><th>سعر البيع</th><th>الكمية</th><th></th></tr></thead>
@@ -1224,7 +1235,8 @@
           <div class="form-grid">
             <div>عدد المنتجات: <strong id="report-product-count">0</strong></div>
             <div>إجمالي الكمية: <strong id="report-total-qty">0</strong></div>
-            <div>قيمة الشراء الكلية: <strong id="report-cost-value">0</strong></div>
+            <div>قيمة الشراء الكلية (بسعر الصرف الحالي): <strong id="report-cost-value">0</strong></div>
+            <div>رأس المال الثابت: <strong id="report-cost-usd">0</strong> <span style="color:var(--muted);">(بالدولار - ما بيتغيّر مع سعر الصرف)</span> + <strong id="report-cost-syp">0</strong> ل.س (منتجات متسعّرة بالليرة)</div>
             <div>قيمة البيع الكلية: <strong id="report-sell-value">0</strong></div>
             <div>الربح المتوقع (هامش البيع فقط): <strong id="report-expected-profit">0</strong></div>
             <div>إجمالي المصاريف المسجّلة: <strong id="report-total-expenses">0</strong></div>
@@ -1246,6 +1258,16 @@
             <table>
               <thead><tr><th>التصنيف</th><th>الكمية</th><th>الإجمالي</th></tr></thead>
               <tbody id="report-by-category"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h2>🛒 نفدت وبدها إعادة شراء (انباعت منها آخر 90 يوم)</h2>
+          <p style="font-size:13px; color:var(--muted); margin-top:0;">منتجات رصيدها صفر وكانت بتنباع - كل يوم بتضل نافدة هي مبيعات ضايعة. مرتّبة حسب الأكتر مبيعاً.</p>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead><tr><th>المنتج</th><th>التصنيف</th><th>انباع آخر 90 يوم</th></tr></thead>
+              <tbody id="report-reorder"></tbody>
             </table>
           </div>
         </div>
@@ -2336,6 +2358,16 @@ async function loadTodaySoldItems() {
 
 // ---------------- سعر صرف الدولار (ربط مستمر: أي منتج متسعّر بالدولار بيتحوّل لليرة تلقائيًا حسب هاد السعر) ----------------
 let CURRENT_USD_RATE = 0;
+// كلفة بند مباع بالليرة: بنستعمل الكلفة المثبّتة وقت البيع (sale_items.unit_cost) عشان تغيّر سعر الصرف ما يغيّر أرباح الأيام الماضية.
+// لو ما في كلفة محفوظة (بند قديم) بنرجع على سعر الشراء الحالي × سعر الصرف الحالي.
+function soldUnitCost(it) {
+  const frozen = Number(it && it.unit_cost);
+  if (frozen > 0) return frozen;
+  const prod = it && it.products;
+  let c = (prod && Number(prod.cost_price)) || 0;
+  if (prod && prod.price_currency === 'usd' && CURRENT_USD_RATE > 0) c *= CURRENT_USD_RATE;
+  return c;
+}
 
 async function loadUsdRate() {
   const { data, error } = await supabase.from('settings').select('*').eq('branch_id', activeBranchId).eq('key', 'usd_exchange_rate').maybeSingle();
@@ -2525,28 +2557,37 @@ $('#category-filter-row').addEventListener('click', (e) => {
 
 function renderProductsForSale() {
   const q = $('#sale-search').value.trim().toLowerCase();
+  // المنتجات النافدة (رصيدها صفر) مخفية افتراضياً، وبتظهر لما الكاشير يبحث عنها بالاسم/الباركود أو يفعّل الخيار
+  const showSoldOut = !!($('#sale-show-soldout') && $('#sale-show-soldout').checked);
+  const soldOutTotal = productsCache.filter(p => Number(p.quantity) <= 0).length;
+  const soldOutLbl = $('#sale-soldout-count');
+  if (soldOutLbl) soldOutLbl.textContent = soldOutTotal ? `(${soldOutTotal})` : '';
   const list = productsCache.filter(p => {
     if (activeSaleCategory && (p.category || '') !== activeSaleCategory) return false;
+    if (!q && !showSoldOut && Number(p.quantity) <= 0) return false;
     return !q || p.name.toLowerCase().includes(q) || (p.barcode || '').toLowerCase().includes(q) ||
       (p.category || '').toLowerCase().includes(q) || String(p.serial_no || '').includes(q);
   });
   $('#sale-products-list').innerHTML = list.map(p => `
     <div class="product-row">
       <div class="product-name">${escapeHtml(p.name)}${p.serial_no ? ` <span style="color:var(--muted); font-weight:normal;">#${p.serial_no}</span>` : ''}${isOnOffer(p) ? ' <span style="background:var(--green); color:#fff; font-size:10px; padding:1px 7px; border-radius:10px;">🎯 عرض اليوم</span>' : ''}</div>
-      <div class="product-meta">${escapeHtml(p.category || '-')} · متوفر: ${p.quantity}</div>
+      <div class="product-meta">${escapeHtml(p.category || '-')} · ${Number(p.quantity) <= 0 ? '<span style="color:var(--red); font-weight:bold;">نفد</span>' : 'متوفر: ' + p.quantity}</div>
       <div class="product-price">${isOnOffer(p)
         ? `<span style="color:var(--green);">${effectiveSalePrice(p).toFixed(0)}</span> <small style="color:var(--muted); text-decoration:line-through;">${productSell(p).toFixed(0)}</small>`
         : effectiveSalePrice(p).toFixed(0)}</div>
-      <button class="btn tiny add-to-cart" data-id="${p.id}">أضف</button>
+      <button class="btn tiny ${Number(p.quantity) <= 0 ? 'secondary' : ''} add-to-cart" data-id="${p.id}" data-soldout="${Number(p.quantity) <= 0 ? '1' : ''}">${Number(p.quantity) <= 0 ? 'نفد' : 'أضف'}</button>
     </div>
-  `).join('') || '<p class="empty">لا يوجد منتجات بهالتصنيف</p>';
+  `).join('') || '<p class="empty">' + (!q && !showSoldOut && soldOutTotal ? 'ما في منتجات متوفرة بهالتصنيف (فعّل "عرض المنتجات النافدة" لتشوفها)' : 'لا يوجد منتجات بهالتصنيف') + '</p>';
 }
 
 $('#sale-search').addEventListener('input', renderProductsForSale);
+$('#sale-show-soldout').addEventListener('change', renderProductsForSale);
 
 $('#sale-products-list').addEventListener('click', (e) => {
   const btn = e.target.closest('.add-to-cart');
   if (!btn) return;
+  // رصيده صفر بالنظام: ما منمنع البيع (ممكن الرصيد غلط بالنظام) بس منتأكد
+  if (btn.dataset.soldout === '1' && !confirm('رصيد هالمنتج صفر بالنظام. أكيد موجود فعلاً وبدك تبيعه؟')) return;
   addToCart(btn.dataset.id);
 });
 
@@ -3929,8 +3970,17 @@ function renderProductsAdmin() {
     .sort((a, b) => a.localeCompare('ar'));
   renderAdminCategoryFilters(allCategories);
   const q = ($('#admin-products-search')?.value || '').trim().toLowerCase();
+  const stockMode = ($('#admin-stock-filter') && $('#admin-stock-filter').value) || 'available';
+  const soldOutN = productsCache.filter(p => Number(p.quantity) <= 0).length;
+  const cntEl = $('#admin-stock-filter-count');
+  if (cntEl) cntEl.textContent = `نافد: ${soldOutN} من ${productsCache.length}`;
   const visibleProducts = productsCache.filter(p => {
     if (activeAdminCategory && (p.category || '') !== activeAdminCategory) return false;
+    // الفلتر بيتجاهل لما في بحث نصي، عشان البحث يلاقي أي منتج حتى لو نافد
+    if (!q) {
+      if (stockMode === 'available' && Number(p.quantity) <= 0) return false;
+      if (stockMode === 'soldout' && Number(p.quantity) > 0) return false;
+    }
     if (!q) return true;
     return p.name.toLowerCase().includes(q) ||
       (p.barcode || '').toLowerCase().includes(q) ||
@@ -3988,6 +4038,7 @@ function renderProductsAdmin() {
 }
 
 $('#admin-products-search').addEventListener('input', renderProductsAdmin);
+$('#admin-stock-filter').addEventListener('change', renderProductsAdmin);
 
 $('#admin-products-list').addEventListener('change', async (e) => {
   const sel = e.target.closest('.inline-category-select');
@@ -6611,7 +6662,7 @@ async function loadProfitSummary() {
       .eq('branch_id', activeBranchId).eq('status', 'completed')
       .gte('sale_date', startISO).lt('sale_date', endISO),
     supabase.from('sale_items')
-      .select('quantity, products(cost_price, price_currency), sales!inner(branch_id, status, sale_date)')
+      .select('quantity, unit_cost, products(cost_price, price_currency), sales!inner(branch_id, status, sale_date)')
       .eq('sales.branch_id', activeBranchId).eq('sales.status', 'completed')
       .gte('sales.sale_date', startISO).lt('sales.sale_date', endISO),
     supabase.from('returns').select('quantity, unit_price, products(cost_price, price_currency)')
@@ -6634,7 +6685,7 @@ async function loadProfitSummary() {
     return c;
   };
   let soldCost = 0;
-  (itemsRes.data || []).forEach(it => { soldCost += costOf(it.products) * Number(it.quantity); });
+  (itemsRes.data || []).forEach(it => { soldCost += soldUnitCost(it) * Number(it.quantity); });
 
   // المرتجعات: بتنقص من المبيعات، وكلفتها بترجع للمخزون فبتنقص من الكلفة كمان
   let retValue = 0, retCost = 0;
@@ -6838,7 +6889,7 @@ async function loadCharts() {
         .eq('branch_id', br).eq('status', 'completed')
         .gte('sale_date', startISO).lt('sale_date', endISO).order('sale_date')),
       chartFetchAll(() => supabase.from('sale_items')
-        .select('quantity, products(cost_price, price_currency), sales!inner(branch_id, status, sale_date)')
+        .select('quantity, unit_cost, products(cost_price, price_currency), sales!inner(branch_id, status, sale_date)')
         .eq('sales.branch_id', br).eq('sales.status', 'completed')
         .gte('sales.sale_date', startISO).lt('sales.sale_date', endISO)),
       chartFetchAll(() => supabase.from('returns')
@@ -6861,7 +6912,7 @@ async function loadCharts() {
     // ---- مبيعات وأرباح يومية ----
     const sTotal = {}, sCost = {}, rValue = {}, rCost = {}, exp = {};
     salesRows.forEach(r => add(sTotal, chartKeyOf(r.sale_date), Number(r.total) || 0));
-    itemRows.forEach(r => add(sCost, chartKeyOf(r.sales.sale_date), costOf(r.products) * (Number(r.quantity) || 0)));
+    itemRows.forEach(r => add(sCost, chartKeyOf(r.sales.sale_date), soldUnitCost(r) * (Number(r.quantity) || 0)));
     retRows.filter(r => r.type === 'customer').forEach(r => {
       const k = chartKeyOf(r.return_date);
       add(rValue, k, (Number(r.unit_price) || 0) * (Number(r.quantity) || 0));
@@ -7007,10 +7058,10 @@ async function loadDailyReport() {
   $('#daily-total-sales').textContent = totalSales.toFixed(0);
   $('#daily-returns-value').textContent = returnedSales.toFixed(0);
 
-  // تفصيل الأصناف المباعة اليوم + تكلفتها التقديرية (بسعر الشراء الحالي بالنظام)
+  // تفصيل الأصناف المباعة اليوم + تكلفتها (بالكلفة المثبّتة وقت البيع)
   const { data: itemRows, error: itemsErr } = await supabase
     .from('sale_items')
-    .select('sale_id, product_name, quantity, subtotal, products(cost_price, price_currency), sales!inner(branch_id, status, sale_date)')
+    .select('sale_id, product_name, quantity, subtotal, unit_cost, products(cost_price, price_currency), sales!inner(branch_id, status, sale_date)')
     .eq('sales.branch_id', activeBranchId)
     .eq('sales.status', 'completed')
     .gte('sales.sale_date', startISO)
@@ -7020,9 +7071,7 @@ async function loadDailyReport() {
   const byProduct = {};
   if (!itemsErr) {
     (itemRows || []).forEach((it) => {
-      let cost = (it.products && Number(it.products.cost_price)) || 0;
-      if (it.products && it.products.price_currency === 'usd' && CURRENT_USD_RATE > 0) cost *= CURRENT_USD_RATE;
-      totalCost += cost * Number(it.quantity);
+      totalCost += soldUnitCost(it) * Number(it.quantity);
       if (!byProduct[it.product_name]) byProduct[it.product_name] = { qty: 0, total: 0 };
       byProduct[it.product_name].qty += Number(it.quantity);
       byProduct[it.product_name].total += Number(it.subtotal);
@@ -7113,6 +7162,15 @@ async function loadReportData() {
   $('#report-product-count').textContent = productsCache.length;
   $('#report-total-qty').textContent = total_qty;
   $('#report-cost-value').textContent = cost_value.toFixed(0);
+  // رأس المال الثابت: المنتجات المتسعّرة بالدولار بتنحسب بالدولار مباشرة (سعر الشراء مخزّن بالدولار) والباقي بالليرة
+  let costUsd = 0, costSyp = 0;
+  productsCache.forEach(p => {
+    const q = Number(p.quantity) || 0;
+    if (p.price_currency === 'usd') costUsd += (Number(p.cost_price) || 0) * q;
+    else costSyp += (Number(p.cost_price) || 0) * q;
+  });
+  $('#report-cost-usd').textContent = '$' + costUsd.toFixed(2);
+  $('#report-cost-syp').textContent = Math.round(costSyp).toLocaleString('en-US');
   $('#report-sell-value').textContent = sell_value.toFixed(0);
   const expected_profit = sell_value - cost_value;
   $('#report-expected-profit').textContent = expected_profit.toFixed(0);
@@ -7162,6 +7220,28 @@ async function loadReportData() {
   $('#report-low-stock').innerHTML = lowStock.map(p => `
     <tr><td>${escapeHtml(p.name)}</td><td>${p.quantity}</td><td>${p.min_quantity ?? 3}</td></tr>
   `).join('') || '<tr><td colspan="3">كل المنتجات كميتها منيحة حاليًا ✅</td></tr>';
+
+  // نفدت وبدها إعادة شراء: رصيد صفر + انباعت آخر 90 يوم
+  try {
+    const d90 = new Date(Date.now() - 90 * 86400000).toISOString();
+    const { data: recent, error: recErr } = await supabase
+      .from('sale_items')
+      .select('product_id, quantity, sales!inner(branch_id, status, sale_date)')
+      .eq('sales.branch_id', activeBranchId).eq('sales.status', 'completed')
+      .gte('sales.sale_date', d90).limit(20000);
+    if (recErr) throw recErr;
+    const sold90 = {};
+    (recent || []).forEach(it => { if (it.product_id) sold90[it.product_id] = (sold90[it.product_id] || 0) + Number(it.quantity || 0); });
+    const reorder = productsCache
+      .filter(p => Number(p.quantity) <= 0 && sold90[p.id] > 0)
+      .sort((a, b) => sold90[b.id] - sold90[a.id]).slice(0, 40);
+    $('#report-reorder').innerHTML = reorder.map(p => `
+      <tr><td>${escapeHtml(p.name)}</td><td>${escapeHtml(p.category || '-')}</td><td>${sold90[p.id]}</td></tr>
+    `).join('') || '<tr><td colspan="3">ما في منتجات نافدة كانت بتنباع ✅</td></tr>';
+  } catch (e) {
+    console.error(e);
+    $('#report-reorder').innerHTML = '<tr><td colspan="3">تعذّر تحميل القائمة</td></tr>';
+  }
 
   // أداء الكاشير - مجموع مبيعات كل موظف (فواتير مكتملة بس)
   const { data: salesByCashier, error: cashierErr } = await supabase
