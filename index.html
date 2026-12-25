@@ -1316,16 +1316,22 @@
       </div>
       <div id="charts-content" style="display:none;">
         <div class="card">
-          <h2>🛒 المبيعات - آخر 30 يوم</h2>
-          <p class="chart-note">صافي المبيعات لكل يوم (بعد الخصم ومطروح منها مرتجعات الزباين). المس أي عمود لتشوف قيمته.</p>
+          <h2>🛒 المبيعات - شهريًا منذ 1/9/2026</h2>
+          <p class="chart-note">صافي المبيعات لكل شهر (بعد الخصم ومطروح منها مرتجعات الزباين). الشهر الحالي لحد اليوم. المس أي عمود لتشوف قيمته.</p>
           <div class="chart-readout" id="chart-sales-readout"></div>
           <div class="chart-box" id="chart-sales"></div>
+          <div id="chart-sales-days" style="margin-top:10px;"></div>
         </div>
         <div class="card">
-          <h2>💰 صافي الأرباح - آخر 30 يوم</h2>
-          <p class="chart-note">نفس معادلة "ملخص الأرباح": المبيعات − كلفة المباع − المرتجعات − المصاريف. الكلفة تقديرية (على سعر الشراء الحالي). الأحمر = يوم بخسارة.</p>
+          <h2>💰 صافي الأرباح</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+            <button type="button" class="btn chip profit-range-chip active" data-r="30">آخر 30 يوم</button>
+            <button type="button" class="btn chip profit-range-chip" data-r="all">من 1/9</button>
+          </div>
+          <p class="chart-note">نفس معادلة "ملخص الأرباح": المبيعات − كلفة المباع − المرتجعات − المصاريف. الكلفة تقديرية للمبيعات القديمة (على سعر الشراء الحالي). الأحمر = يوم بخسارة.</p>
           <div class="chart-readout" id="chart-profit-readout"></div>
           <div class="chart-box" id="chart-profit"></div>
+          <div id="chart-profit-days" style="margin-top:10px;"></div>
         </div>
         <div class="card">
           <h2>📦 مسار المخزون منذ 1/9/2026</h2>
@@ -4026,6 +4032,7 @@ function renderProductsAdmin() {
           <button class="btn tiny secondary cancel-inline-btn" data-id="${p.id}">إلغاء</button>
         ` : `
           <button class="btn tiny edit-product" data-id="${p.id}">تعديل</button>
+          <button class="btn tiny secondary mov-row-btn" data-id="${p.id}" title="كل وارد وصادر الصنف مع الرصيد">📋 حركة</button>
           <button class="btn tiny danger delete-product" data-id="${p.id}">حذف</button>
           ${!p.barcode ? `<button class="btn tiny secondary scan-row-barcode" data-id="${p.id}">📷 باركود</button>` : ''}
           <button class="btn tiny secondary upload-image-btn${p.has_web_image ? ' has-image' : ''}" data-id="${p.id}" data-name="${escapeAttr(p.name)}" title="${p.has_web_image ? 'مرفوعة صورة لهاد المنتج على الموقع' : 'ما في صورة مرفوعة لهاد المنتج على الموقع لسا'}">🖼️ صورة للموقع</button>
@@ -5795,6 +5802,19 @@ $('#mov-search')?.addEventListener('input', () => {
     : '<span style="color:var(--muted);">ما في صنف مطابق</span>';
 });
 
+// زر "📋 حركة" من جدول المنتجات: بيفتح تبويب الجرد وبيحمّل كشف حركة هاد الصنف
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('.mov-row-btn');
+  if (!b) return;
+  const p = (productsCache || []).find(x => x.id === b.dataset.id);
+  if (!p) return;
+  document.querySelector('.tab-btn[data-tab="stock"]')?.click();
+  $('#mov-search').value = p.name;
+  $('#mov-results').innerHTML = '';
+  loadMovements(p);
+  setTimeout(() => $('#mov-head')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 400);
+});
+
 $('#mov-results')?.addEventListener('click', (e) => {
   const el = e.target.closest('.mov-pick');
   if (!el) return;
@@ -6734,6 +6754,7 @@ $('#profit-refresh-btn')?.addEventListener('click', loadProfitSummary);
 // رسم SVG مباشر بالصفحة (بدون مكتبة خارجية) حتى تضل شغالة أوفلاين. محمية بنفس كلمة سر التقرير.
 const STOCK_CHART_START = '2026-09-01';   // بداية مسار المخزون
 let chartsData = null;
+let profitRange = '30';   // '30' أو 'all' (من 1/9)
 let stockChartMode = 'units';
 
 function chartLocalKey(d) {
@@ -6753,7 +6774,12 @@ function chartDaysBetween(startDate, endDate) {
   while (d <= last) { keys.push(chartLocalKey(d)); d.setDate(d.getDate() + 1); }
   return keys;
 }
-function chartDayLabel(key) { const p = key.split('-'); return Number(p[2]) + '/' + Number(p[1]); }
+const CHART_MONTHS = ['', 'كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب', 'أيلول', 'تشرين الأول', 'تشرين الثاني', 'كانون الأول'];
+function chartDayLabel(key) {
+  const p = key.split('-');
+  if (p.length === 2) return CHART_MONTHS[Number(p[1])];   // مفتاح شهر (YYYY-MM)
+  return Number(p[2]) + '/' + Number(p[1]);
+}
 function chartFmtFull(n) { return Math.round(n).toLocaleString('en-US'); }
 function chartFmtCompact(n) {
   const a = Math.abs(n), sign = n < 0 ? '-' : '';
@@ -6889,7 +6915,7 @@ async function loadCharts() {
         .eq('branch_id', br).eq('status', 'completed')
         .gte('sale_date', startISO).lt('sale_date', endISO).order('sale_date')),
       chartFetchAll(() => supabase.from('sale_items')
-        .select('quantity, unit_cost, products(cost_price, price_currency), sales!inner(branch_id, status, sale_date)')
+        .select('product_name, subtotal, quantity, unit_cost, products(cost_price, price_currency), sales!inner(branch_id, status, sale_date)')
         .eq('sales.branch_id', br).eq('sales.status', 'completed')
         .gte('sales.sale_date', startISO).lt('sales.sale_date', endISO)),
       chartFetchAll(() => supabase.from('returns')
@@ -6912,7 +6938,14 @@ async function loadCharts() {
     // ---- مبيعات وأرباح يومية ----
     const sTotal = {}, sCost = {}, rValue = {}, rCost = {}, exp = {};
     salesRows.forEach(r => add(sTotal, chartKeyOf(r.sale_date), Number(r.total) || 0));
-    itemRows.forEach(r => add(sCost, chartKeyOf(r.sales.sale_date), soldUnitCost(r) * (Number(r.quantity) || 0)));
+    const itemsByDay = {};   // يوم → { اسم الصنف → {qty, rev, cost} } (لتفاصيل اليوم)
+    itemRows.forEach(r => {
+      const k = chartKeyOf(r.sales.sale_date), q = Number(r.quantity) || 0, c = soldUnitCost(r) * q;
+      add(sCost, k, c);
+      const nm = r.product_name || '—';
+      const o = ((itemsByDay[k] = itemsByDay[k] || {})[nm] = itemsByDay[k][nm] || { qty: 0, rev: 0, cost: 0 });
+      o.qty += q; o.rev += Number(r.subtotal) || 0; o.cost += c;
+    });
     retRows.filter(r => r.type === 'customer').forEach(r => {
       const k = chartKeyOf(r.return_date);
       add(rValue, k, (Number(r.unit_price) || 0) * (Number(r.quantity) || 0));
@@ -6953,7 +6986,13 @@ async function loadCharts() {
       ru -= (dUnits[stockDays[i]] || 0); rv -= (dValue[stockDays[i]] || 0);
     }
 
-    chartsData = { days, salesVals, profitVals, stockDays, unitsEnd, valueEnd };
+    const profitAllDays = chartDaysBetween(stockStart, todayStart);
+    const profitAllVals = profitAllDays.map(k =>
+      ((sTotal[k] || 0) - (rValue[k] || 0)) - ((sCost[k] || 0) - (rCost[k] || 0)) - (exp[k] || 0));
+
+    const salesAllVals = profitAllDays.map(k => (sTotal[k] || 0) - (rValue[k] || 0));
+
+    chartsData = { days, salesVals, profitVals, stockDays, unitsEnd, valueEnd, profitAllDays, profitAllVals, salesAllVals, itemsByDay };
     renderChartsFromData();
     statusEl.textContent = `آخر تحديث: ${new Date().toLocaleTimeString('ar')}`;
   } catch (e) {
@@ -6963,21 +7002,114 @@ async function loadCharts() {
   }
 }
 
+// ---- تفاصيل بالضغط: شهر → أيامه → أصناف اليوم ----
+function chartShowDayItems(day, target) {
+  const items = (chartsData && chartsData.itemsByDay && chartsData.itemsByDay[day]) || {};
+  const list = Object.entries(items).map(([name, o]) => ({ name, ...o, profit: o.rev - o.cost }))
+    .sort((x, y) => y.rev - x.rev);
+  let tq = 0, tr = 0, tp = 0;
+  const rows = list.map(o => {
+    tq += o.qty; tr += o.rev; tp += o.profit;
+    return `<tr><td style="text-align:right;">${o.name.replace(/</g, '&lt;')}</td><td>${o.qty}</td><td>${chartFmtFull(o.rev)}</td>`
+      + `<td style="color:${o.profit >= 0 ? 'var(--green)' : 'var(--red)'}">${chartFmtFull(o.profit)}</td></tr>`;
+  });
+  target.innerHTML = `<div style="font-weight:700; margin:10px 0 6px;">أصناف يوم ${chartDayLabel(day)}</div>`
+    + (rows.length
+      ? `<div style="max-height:320px; overflow:auto;"><table style="width:100%; border-collapse:collapse; font-size:13px; text-align:center;">
+           <thead><tr style="background:#f1f3f5;"><th style="text-align:right;">الصنف</th><th>الكمية</th><th>المبيعات</th><th>الربح</th></tr></thead>
+           <tbody>${rows.join('')}</tbody>
+           <tfoot><tr style="font-weight:700; background:#f8f9fa;"><td style="text-align:right;">المجموع</td><td>${tq}</td><td>${chartFmtFull(tr)}</td><td>${chartFmtFull(tp)}</td></tr></tfoot>
+         </table></div>
+         <p class="chart-note" style="margin-top:6px;">ربح الأصناف = سعر البيع − الكلفة، قبل خصم الفاتورة وبدون المصاريف والمرتجعات، فمجموعه ممكن يختلف شوي عن ربح اليوم.</p>`
+      : '<div class="chart-note">ما في أصناف مباعة بهاليوم.</div>');
+}
+
+// ضغط على عمود يوم → أصناف هاليوم مباشرة
+function attachDayDrill(boxId, daysBoxId, keys) {
+  const daysBox = $('#' + daysBoxId), boxEl = $('#' + boxId);
+  daysBox.innerHTML = ''; daysBox.onclick = null;
+  const prev = boxEl.onclick;
+  boxEl.onclick = (e) => {
+    prev && prev(e);
+    const t = e.target.closest('[data-i]'); if (!t) return;
+    chartShowDayItems(keys[Number(t.dataset.i)], daysBox);
+  };
+}
+
+// ضغط على عمود شهر → جدول أيامه (مبيعات + ربح) ، وضغط على يوم → أصناف اليوم
+function attachMonthDrill(boxId, daysBoxId, mKeys) {
+  const daysBox = $('#' + daysBoxId), boxEl = $('#' + boxId);
+  const { profitAllDays, profitAllVals, salesAllVals } = chartsData;
+  daysBox.innerHTML = '';
+  const prev = boxEl.onclick;
+  boxEl.onclick = (e) => {
+    prev && prev(e);
+    const t = e.target.closest('[data-i]'); if (!t) return;
+    const m = mKeys[Number(t.dataset.i)];
+    const rows = [];
+    let tS = 0, tP = 0;
+    profitAllDays.forEach((k, i) => {
+      if (k.slice(0, 7) !== m) return;
+      const sv = salesAllVals[i] || 0, pv = profitAllVals[i] || 0;
+      if (!sv && !pv) return;
+      tS += sv; tP += pv;
+      rows.push(`<tr data-day="${k}" style="cursor:pointer;"><td>${chartDayLabel(k)}</td><td>${chartFmtFull(sv)}</td><td style="color:${pv >= 0 ? 'var(--green)' : 'var(--red)'}">${chartFmtFull(pv)}</td></tr>`);
+    });
+    daysBox.innerHTML = `<div style="font-weight:700; margin-bottom:6px;">${chartDayLabel(m)} - تفاصيل الأيام <span style="font-weight:400; font-size:12px; color:var(--muted);">(اضغط على يوم لتشوف أصنافه)</span></div>`
+      + (rows.length
+        ? `<div style="max-height:320px; overflow:auto;"><table style="width:100%; border-collapse:collapse; font-size:13px; text-align:center;">
+             <thead><tr style="background:#f1f3f5;"><th>اليوم</th><th>المبيعات (ل.س)</th><th>الربح (ل.س)</th></tr></thead>
+             <tbody>${rows.join('')}</tbody>
+             <tfoot><tr style="font-weight:700; background:#f8f9fa;"><td>المجموع</td><td>${chartFmtFull(tS)}</td><td>${chartFmtFull(tP)}</td></tr></tfoot>
+           </table></div><div id="${daysBoxId}-items"></div>`
+        : '<div class="chart-note">ما في مبيعات بهالشهر.</div>');
+  };
+  daysBox.onclick = (e) => {
+    const tr = e.target.closest('tr[data-day]'); if (!tr) return;
+    daysBox.querySelectorAll('tr[data-day]').forEach(r => r.style.background = '');
+    tr.style.background = '#e8f5e9';
+    const tgt = $('#' + daysBoxId + '-items');
+    if (tgt) chartShowDayItems(tr.dataset.day, tgt);
+  };
+}
+
 function renderChartsFromData() {
   if (!chartsData) return;
-  const { days, salesVals, profitVals, stockDays, unitsEnd, valueEnd } = chartsData;
+  const { days, salesVals, profitVals, stockDays, unitsEnd, valueEnd, profitAllDays, profitAllVals } = chartsData;
   const sum = (a) => a.reduce((s, v) => s + v, 0);
 
-  const totS = sum(salesVals);
-  const bestI = salesVals.indexOf(Math.max(...salesVals));
-  renderBarChart('chart-sales', 'chart-sales-readout', days, salesVals, () => 'ch-bar-sales',
-    `المجموع: <strong>${chartFmtFull(totS)}</strong> ل.س · المتوسط اليومي: <strong>${chartFmtFull(totS / days.length)}</strong>`
-    + (totS > 0 ? ` · أفضل يوم: ${chartDayLabel(days[bestI])} (${chartFmtFull(salesVals[bestI])})` : ''));
+  // أشهر منذ 1/9 (للمبيعات وللأرباح بوضع "من 1/9")
+  const mKeys = [], mSales = [], mProfit = [];
+  (profitAllDays || []).forEach((k, i) => {
+    const m = k.slice(0, 7);
+    if (mKeys[mKeys.length - 1] !== m) { mKeys.push(m); mSales.push(0); mProfit.push(0); }
+    mSales[mSales.length - 1] += (chartsData.salesAllVals || [])[i] || 0;
+    mProfit[mProfit.length - 1] += profitAllVals[i] || 0;
+  });
+  const hint = ' · اضغط على أي شهر لتشوف أيامه، واضغط على يوم لتشوف أصنافه';
+  const totS = sum(mSales);
+  const bestI = mSales.indexOf(Math.max(...mSales));
+  if (mKeys.length) {
+    renderBarChart('chart-sales', 'chart-sales-readout', mKeys, mSales, () => 'ch-bar-sales',
+      `المجموع منذ 1/9: <strong>${chartFmtFull(totS)}</strong> ل.س · المتوسط الشهري: <strong>${chartFmtFull(totS / mKeys.length)}</strong>`
+      + (totS > 0 ? ` · أفضل شهر: ${chartDayLabel(mKeys[bestI])} (${chartFmtFull(mSales[bestI])})` : '') + hint);
+    attachMonthDrill('chart-sales', 'chart-sales-days', mKeys);
+  }
 
-  const totP = sum(profitVals);
-  renderBarChart('chart-profit', 'chart-profit-readout', days, profitVals, (v) => v >= 0 ? 'ch-bar-pos' : 'ch-bar-neg',
-    `صافي الربح للفترة: <strong style="color:${totP >= 0 ? 'var(--green)' : 'var(--red)'}">${chartFmtFull(totP)}</strong> ل.س`
-    + ` · أيام بخسارة: ${profitVals.filter(v => v < 0).length}`);
+  const allMode = profitRange === 'all' && mKeys.length;
+  if (allMode) {
+    const totPA = sum(mProfit);
+    renderBarChart('chart-profit', 'chart-profit-readout', mKeys, mProfit, (v) => v >= 0 ? 'ch-bar-pos' : 'ch-bar-neg',
+      `صافي الربح منذ 1/9: <strong style="color:${totPA >= 0 ? 'var(--green)' : 'var(--red)'}">${chartFmtFull(totPA)}</strong> ل.س`
+      + ` · أيام بخسارة: ${profitAllVals.filter(v => v < 0).length}` + hint);
+    attachMonthDrill('chart-profit', 'chart-profit-days', mKeys);
+  } else {
+    const totP = sum(profitVals);
+    renderBarChart('chart-profit', 'chart-profit-readout', days, profitVals, (v) => v >= 0 ? 'ch-bar-pos' : 'ch-bar-neg',
+      `صافي الربح للفترة: <strong style="color:${totP >= 0 ? 'var(--green)' : 'var(--red)'}">${chartFmtFull(totP)}</strong> ل.س`
+      + ` · أيام بخسارة: ${profitVals.filter(v => v < 0).length} · اضغط على أي يوم لتشوف أصنافه`);
+    attachDayDrill('chart-profit', 'chart-profit-days', days);
+  }
 
   const isUnits = stockChartMode === 'units';
   const vals = isUnits ? unitsEnd : valueEnd;
@@ -6994,6 +7126,14 @@ document.addEventListener('click', (e) => {
   document.querySelectorAll('.stock-chart-chip').forEach(c => c.classList.remove('active'));
   chip.classList.add('active');
   stockChartMode = chip.dataset.m;
+  renderChartsFromData();
+});
+document.addEventListener('click', (e) => {
+  const chip = e.target.closest('.profit-range-chip');
+  if (!chip) return;
+  document.querySelectorAll('.profit-range-chip').forEach(c => c.classList.remove('active'));
+  chip.classList.add('active');
+  profitRange = chip.dataset.r;
   renderChartsFromData();
 });
 $('#charts-refresh-btn')?.addEventListener('click', loadCharts);
