@@ -1054,7 +1054,9 @@
       </div>
       <div class="card">
         <h2>سجل المصاريف (الفرع الحالي)</h2>
-        <div class="totals-row big"><span>إجمالي المصاريف المسجّلة</span><span id="expenses-total-display">0</span></div>
+        <div class="totals-row big"><span>إجمالي مصاريف المحل المسجّلة</span><span id="expenses-total-display">0</span></div>
+        <div class="totals-row"><span>مسحوبات صاحب المحل + أقساط الجمعية (ما بتنقص من ربح المحل)</span><span id="expenses-draw-display">0</span></div>
+        <p class="chart-note" style="margin:4px 0 8px;">لتسجيل مصروف بيتك اكتب التصنيف: <b>مسحوبات بيت</b>، ولقسط الجمعية: <b>قسط جمعية</b>.</p>
         <div style="overflow-x:auto;">
           <table>
             <thead><tr><th>التاريخ</th><th>الوصف</th><th>التصنيف</th><th>المبلغ</th><th></th></tr></thead>
@@ -1321,6 +1323,7 @@
           <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; margin-bottom:10px;">
             <div class="field" style="margin:0;"><label>النقد بالصندوق (ل.س)</label><input type="number" id="fin-cash" min="0" step="any" style="width:150px;"></div>
             <div class="field" style="margin:0;"><label>المصاريف الثابتة الشهرية (ل.س)</label><input type="number" id="fin-fixed" min="0" step="any" style="width:170px;"></div>
+            <div class="field" style="margin:0;"><label>أقساط الجمعية المتبقية (عدد)</label><input type="number" id="fin-jam" min="0" step="1" style="width:120px;"></div>
             <button class="btn" id="fin-save-btn">💾 حفظ</button>
             <span id="fin-status" style="font-size:12px; color:var(--muted);"></span>
           </div>
@@ -4935,7 +4938,7 @@ function renderDebts() {
       <td>${Number(d.paid_amount).toFixed(0)}</td>
       <td>${remaining.toFixed(0)}</td>
       <td>${d.status === 'paid' ? 'مسدد ✅' : 'مفتوح'}</td>
-      <td>${d.status !== 'paid' ? `<button class="btn tiny add-debt-payment" data-id="${d.id}">تسجيل دفعة</button>` : '-'}</td>
+      <td>${d.status !== 'paid' ? `<button class="btn tiny add-debt-payment" data-id="${d.id}">تسجيل دفعة</button> ` : ''}<button class="btn tiny danger del-debt" data-id="${d.id}">حذف</button></td>
     </tr>
   `;
   }).join('') || '<tr><td colspan="7">لا يوجد ديون مسجّلة</td></tr>';
@@ -4969,6 +4972,24 @@ function renderCustomersSummary() {
 }
 
 $('#debts-list').addEventListener('click', async (e) => {
+  const delBtn = e.target.closest('.del-debt');
+  if (delBtn) {
+    const d = debtsCache.find(x => x.id === delBtn.dataset.id);
+    if (!d) return;
+    const rem = Number(d.total_amount) - Number(d.paid_amount);
+    if (!confirm(`حذف دين "${d.customer_name}" نهائيًا؟\nالمتبقي عليه: ${rem.toFixed(0)}\nفاتورة البيع الأصلية بتضل مسجّلة، والحذف ما بيرجّعه.`)) return;
+    await supabase.from('debt_payments').delete().eq('debt_id', d.id);
+    const { error: delErr } = await supabase.from('debts').delete().eq('id', d.id);
+    if (delErr) { alert('خطأ بالحذف: ' + delErr.message); return; }
+    await supabase.from('activity_log').insert({
+      branch_id: activeBranchId, action_type: 'debt_delete',
+      description: `حذف دين زبون: ${d.customer_name} (المتبقي ${rem.toFixed(0)} من ${Number(d.total_amount).toFixed(0)})`,
+      amount: rem, performed_by: currentProfile.id,
+    });
+    await loadDebts();
+    await loadActivityLog();
+    return;
+  }
   const btn = e.target.closest('.add-debt-payment');
   if (!btn) return;
   const debt = debtsCache.find(d => d.id === btn.dataset.id);
@@ -6235,6 +6256,8 @@ $('#customers-copy-btn').addEventListener('click', async () => {
 
 // ---------------- المصاريف (صاحب المحل) ----------------
 let expensesCache = [];
+// مسحوبات صاحب المحل (بيت) وأقساط الجمعية: بتنسجل بالمصاريف بس ما بتنحسب من ربح المحل
+function isDrawingCat(c) { return /^(مسحوبات|قسط جمعية)/.test(String(c || '').trim()); }
 
 async function loadExpenses() {
   const { data, error } = await supabase
@@ -6249,8 +6272,10 @@ async function loadExpenses() {
 }
 
 function renderExpenses() {
-  const total = expensesCache.reduce((s, e) => s + Number(e.amount), 0);
+  const total = expensesCache.filter(e => !isDrawingCat(e.category)).reduce((s, e) => s + Number(e.amount), 0);
   $('#expenses-total-display').textContent = total.toFixed(0);
+  const drawTotal = expensesCache.filter(e => isDrawingCat(e.category)).reduce((s, e) => s + Number(e.amount), 0);
+  const dEl = $('#expenses-draw-display'); if (dEl) dEl.textContent = drawTotal.toFixed(0);
   $('#expenses-list').innerHTML = expensesCache.map(e => `
     <tr>
       <td>${new Date(e.expense_date).toLocaleString('ar')}</td>
@@ -6725,7 +6750,7 @@ async function loadProfitSummary() {
     retCost += costOf(r.products) * Number(r.quantity);
   });
 
-  const expenses = (expRes.data || []).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const expenses = (expRes.data || []).filter(e => !isDrawingCat(e.category)).reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const gifts = (expRes.data || [])
     .filter(e => String(e.category || '').indexOf('هدايا نقاط') !== -1)
     .reduce((s, e) => s + (Number(e.amount) || 0), 0);
@@ -6932,7 +6957,7 @@ async function loadCharts() {
       chartFetchAll(() => supabase.from('returns')
         .select('quantity, unit_price, type, return_date, products(cost_price, price_currency)')
         .eq('branch_id', br).gte('return_date', startISO).lt('return_date', endISO)),
-      chartFetchAll(() => supabase.from('expenses').select('amount, expense_date')
+      chartFetchAll(() => supabase.from('expenses').select('amount, expense_date, category')
         .eq('branch_id', br).gte('expense_date', startISO).lt('expense_date', endISO)),
       chartFetchAll(() => supabase.from('purchase_invoice_items')
         .select('quantity, cost_price, price_currency, purchase_invoices!inner(invoice_date, branch_id)')
@@ -6950,7 +6975,7 @@ async function loadCharts() {
     const [custDebtRes, supDebtRes, finSetRes] = await Promise.all([
       supabase.from('debts').select('total_amount, paid_amount').eq('branch_id', br),
       supabase.from('supplier_debts').select('amount, paid_amount').eq('branch_id', br),
-      supabase.from('settings').select('key, value').eq('branch_id', br).in('key', ['cash_on_hand', 'fixed_monthly_expenses']),
+      supabase.from('settings').select('key, value').eq('branch_id', br).in('key', ['cash_on_hand', 'fixed_monthly_expenses', 'jamiya_remaining']),
     ]);
     const remain = (rows, a, b) => (rows || []).reduce((t, r) => t + Math.max(0, (Number(r[a]) || 0) - (Number(r[b]) || 0)), 0);
     const finSet = {}; (finSetRes.data || []).forEach(r => { finSet[r.key] = Number(r.value) || 0; });
@@ -6971,7 +6996,16 @@ async function loadCharts() {
       add(rValue, k, (Number(r.unit_price) || 0) * (Number(r.quantity) || 0));
       add(rCost, k, costOf(r.products) * (Number(r.quantity) || 0));
     });
-    expRows.forEach(r => add(exp, chartKeyOf(r.expense_date), Number(r.amount) || 0));
+    let drawHome = 0, drawJam = 0; const jamByMonth = {};
+    expRows.forEach(r => {
+      const amt = Number(r.amount) || 0, cat = String(r.category || '').trim();
+      if (isDrawingCat(cat)) {
+        if (cat.startsWith('قسط جمعية')) { drawJam += amt; const mk = chartKeyOf(r.expense_date).slice(0, 7); jamByMonth[mk] = (jamByMonth[mk] || 0) + amt; }
+        else drawHome += amt;
+        return;
+      }
+      add(exp, chartKeyOf(r.expense_date), amt);
+    });
 
     const days = chartDaysBetween(d30, todayStart);
     const salesVals = days.map(k => (sTotal[k] || 0) - (rValue[k] || 0));
@@ -7018,7 +7052,8 @@ async function loadCharts() {
     const fin = {
       custDebts: remain(custDebtRes.data, 'total_amount', 'paid_amount'),
       supDebts: remain(supDebtRes.data, 'amount', 'paid_amount'),
-      cash: finSet.cash_on_hand, fixed: finSet.fixed_monthly_expenses,
+      cash: finSet.cash_on_hand, fixed: finSet.fixed_monthly_expenses, jamLeft: finSet.jamiya_remaining,
+      drawHome, drawJam, jamMonthly: Math.max(0, ...Object.values(jamByMonth)),
       sales: finSales, cogs: finCogs,
       spanDays: profitAllDays.length,
       expThisMonth: Object.keys(exp).filter(k => k.startsWith(monthKeyNow)).reduce((t, k) => t + exp[k], 0),
@@ -7108,14 +7143,16 @@ function attachMonthDrill(boxId, daysBoxId, mKeys) {
 function renderFinance() {
   const f = chartsData && chartsData.fin; const body = $('#fin-body');
   if (!f || !body) return;
-  const cashEl = $('#fin-cash'), fixEl = $('#fin-fixed');
+  const cashEl = $('#fin-cash'), fixEl = $('#fin-fixed'), jamEl = $('#fin-jam');
+  if (jamEl && document.activeElement !== jamEl && f.jamLeft != null) jamEl.value = f.jamLeft;
   if (cashEl && document.activeElement !== cashEl && f.cash != null) cashEl.value = f.cash;
   if (fixEl && document.activeElement !== fixEl && f.fixed != null) fixEl.value = f.fixed;
   const rate = Number(CURRENT_USD_RATE) || 0;
   let stockCost = 0;
   (productsCache || []).forEach(p => { const q = Number(p.quantity) || 0; if (q > 0) stockCost += q * productCost(p); });
   const cash = Number(f.cash) || 0, fixed = Number(f.fixed) || 0;
-  const assets = stockCost + cash + f.custDebts, liabilities = f.supDebts;
+  const jamDebt = (Number(f.jamLeft) || 0) * (f.jamMonthly || 0);
+  const assets = stockCost + cash + f.custDebts, liabilities = f.supDebts + jamDebt;
   const equity = assets - liabilities;
   const liquid = cash + f.custDebts;
   const gm = f.sales > 0 ? (f.sales - f.cogs) / f.sales : 0;
@@ -7124,11 +7161,13 @@ function renderFinance() {
   const beM = gm > 0 ? fixed / gm : 0, beD = beM / 30;
   const cover = avgCogsM > 0 ? stockCost / avgCogsM : 0;
   const net = avgSalesM * gm - fixed;
+  const sumPA = (chartsData.profitAllVals || []).reduce((t, v) => t + v, 0);
   const fm = chartFmtFull, usd = (v) => rate > 0 ? ` <small style="color:var(--muted);">(${fm(v / rate)}$)</small>` : '';
   const row = (l, v, extra = '', bold = false) => `<tr${bold ? ' style="font-weight:700; background:#f8f9fa;"' : ''}><td style="text-align:right;">${l}</td><td>${fm(v)}${extra}</td></tr>`;
   const warns = [];
   if (!fixed) warns.push('دخّل المصاريف الثابتة الشهرية لنحسب نقطة التعادل.');
   else if (f.expThisMonth < fixed * 0.5) warns.push(`المصاريف المسجلة هالشهر (${fm(f.expThisMonth)}) أقل بكتير من الثابتة (${fm(fixed)})، فتقارير الأرباح بتطلع أعلى من الحقيقة. سجّل الإيجار والكهربا والراتب بتبويب المصاريف.`);
+  if (f.jamLeft == null) warns.push('دخّل عدد أقساط الجمعية المتبقية لتنحسب كدين عليك بصافي الثروة.');
   if (liabilities > 0 && liquid < liabilities) warns.push(`السيولة (${fm(liquid)}) أقل من ديون الموردين (${fm(liabilities)}): لو انطلب الدين دفعة وحدة لازم تبيع بضاعة.`);
   if (cover > 3) warns.push(`المخزون بيكفي ${cover.toFixed(1)} شهر من المبيعات، رأس مال كبير واقف على الرف.`);
   body.innerHTML = `<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px;">
@@ -7137,7 +7176,9 @@ function renderFinance() {
       ${row('نقد بالصندوق', cash)}
       ${row('ديون الزباين لك', f.custDebts)}
       ${row('مجموع الأصول', assets, usd(assets), true)}
-      ${row('ديون الموردين عليك', liabilities, usd(liabilities))}
+      ${row('ديون الموردين عليك', f.supDebts, usd(f.supDebts))}
+      ${row('أقساط الجمعية المتبقية (دين تمويل)', jamDebt, usd(jamDebt))}
+      ${row('مجموع الالتزامات', liabilities, usd(liabilities), true)}
       ${row('صافي الثروة', equity, usd(equity), true)}
     </tbody></table></div>
     <div><table style="width:100%; border-collapse:collapse; font-size:13px; text-align:center;"><tbody>
@@ -7147,6 +7188,10 @@ function renderFinance() {
       ${row('نقطة التعادل يوميًا', beD)}
       ${row('الربح الصافي الشهري التقريبي', net, '', true)}
       ${row('المخزون يكفي (شهر)', Number(cover.toFixed(1)))}
+      ${row('ربح المحل منذ 1/9 (بعد المصاريف)', sumPA)}
+      ${row('مسحوبات البيت منذ 1/9', f.drawHome)}
+      ${row('أقساط الجمعية منذ 1/9', f.drawJam)}
+      ${row('الباقي للمحل بعد المسحوبات والأقساط', sumPA - f.drawHome - f.drawJam, '', true)}
     </tbody></table></div></div>`
     + (warns.length ? `<ul style="margin:10px 0 0; padding-inline-start:18px; font-size:12px; color:var(--red); line-height:1.9;">${warns.map(w => `<li>${w}</li>`).join('')}</ul>` : '');
 }
@@ -7154,7 +7199,7 @@ function renderFinance() {
 document.addEventListener('click', async (e) => {
   if (!e.target.closest('#fin-save-btn')) return;
   const st = $('#fin-status');
-  const vals = { cash_on_hand: parseFloat($('#fin-cash').value), fixed_monthly_expenses: parseFloat($('#fin-fixed').value) };
+  const vals = { cash_on_hand: parseFloat($('#fin-cash').value), fixed_monthly_expenses: parseFloat($('#fin-fixed').value), jamiya_remaining: parseFloat($('#fin-jam').value) };
   st.style.color = 'var(--muted)'; st.textContent = '⏳ عم يحفظ...';
   try {
     for (const [key, v] of Object.entries(vals)) {
@@ -7164,7 +7209,7 @@ document.addEventListener('click', async (e) => {
         ? await supabase.from('settings').update({ value: String(v) }).eq('branch_id', activeBranchId).eq('key', key)
         : await supabase.from('settings').insert({ branch_id: activeBranchId, key, value: String(v) });
       if (error) throw error;
-      if (chartsData && chartsData.fin) chartsData.fin[key === 'cash_on_hand' ? 'cash' : 'fixed'] = v;
+      if (chartsData && chartsData.fin) chartsData.fin[key === 'cash_on_hand' ? 'cash' : key === 'jamiya_remaining' ? 'jamLeft' : 'fixed'] = v;
     }
     st.style.color = 'var(--green)'; st.textContent = '✅ انحفظ';
     renderFinance();
@@ -7329,11 +7374,11 @@ async function loadDailyReport() {
   // مصاريف اليوم (لو جدول المصاريف موجود أصلًا عند المستخدم)
   const { data: expenseRows, error: expErr } = await supabase
     .from('expenses')
-    .select('amount')
+    .select('amount, category')
     .eq('branch_id', activeBranchId)
     .gte('expense_date', startISO)
     .lt('expense_date', endISO);
-  const dayExpenses = expErr ? 0 : (expenseRows || []).reduce((s, e) => s + Number(e.amount), 0);
+  const dayExpenses = expErr ? 0 : (expenseRows || []).filter(e => !isDrawingCat(e.category)).reduce((s, e) => s + Number(e.amount), 0);
   $('#daily-expenses').textContent = dayExpenses.toFixed(0);
   $('#daily-net-profit').textContent = (grossProfit - dayExpenses).toFixed(0);
 
@@ -7413,7 +7458,7 @@ async function loadReportData() {
   $('#report-sell-value').textContent = sell_value.toFixed(0);
   const expected_profit = sell_value - cost_value;
   $('#report-expected-profit').textContent = expected_profit.toFixed(0);
-  const total_expenses = expensesCache.reduce((s, e) => s + Number(e.amount), 0);
+  const total_expenses = expensesCache.filter(e => !isDrawingCat(e.category)).reduce((s, e) => s + Number(e.amount), 0);
   $('#report-total-expenses').textContent = total_expenses.toFixed(0);
   $('#report-net-profit').textContent = (expected_profit - total_expenses).toFixed(0);
 
@@ -7603,6 +7648,7 @@ function actionLabel(t) {
     customer_return: 'مرتجع من زبون',
     supplier_return: 'مرتجع للمورد',
     debt_payment: 'دفعة دين',
+    debt_delete: 'حذف دين زبون',
     cash_reconcile: 'مطابقة صندوق',
     offers_published: 'نشر عروض يومية',
     offers_stopped: 'إيقاف العروض اليومية',
