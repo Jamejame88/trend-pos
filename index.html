@@ -946,6 +946,20 @@
           العدّ بينحفظ بالجهاز فبتقدر توقف وترجع تكمّل بأي وقت.
           <b>ما بينتغيّر أي شي بالمخزون إلا لما تضغط "طبّق الفروقات"</b>.
         </p>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
+          <label for="stock-cat-filter" style="font-size:13px;">التصنيف:</label>
+          <select id="stock-cat-filter" style="padding:7px; border-radius:8px; border:1px solid var(--border); min-width:170px;"></select>
+          <span id="stock-cat-progress" style="font-size:12px; color:var(--muted);"></span>
+        </div>
+        <details style="margin-bottom:8px;">
+          <summary style="cursor:pointer; font-size:13px;">📊 ملخص التصنيفات (أصناف، قطع، قيمة بالكلفة، تقدّم الجرد)</summary>
+          <div style="overflow-x:auto; margin-top:6px;">
+            <table>
+              <thead><tr><th>التصنيف</th><th>الأصناف</th><th>القطع</th><th>القيمة بالكلفة</th><th>القيمة بالبيع</th><th>انعدّ</th></tr></thead>
+              <tbody id="stock-cat-summary"></tbody>
+            </table>
+          </div>
+        </details>
         <div class="input-with-scan">
           <input type="text" id="stock-search" placeholder="بحث بالاسم / الباركود / الرقم...">
           <button type="button" class="btn secondary" id="stock-scan-btn">📷 مسح</button>
@@ -987,6 +1001,8 @@
           <label>ما انباع من آخر</label>
           <input type="number" id="slow-days" value="60" min="7" style="width:80px; padding:6px; border-radius:6px; border:1px solid var(--border);">
           <span>يوم</span>
+          <span>بتصنيف</span>
+          <select id="slow-cat" style="padding:6px; border-radius:6px; border:1px solid var(--border);"></select>
           <button type="button" class="btn secondary" id="slow-load-btn">🔍 اعرض</button>
           <span id="slow-status" style="font-size:12px; color:var(--muted);"></span>
         </div>
@@ -5690,14 +5706,66 @@ function saveStockCounts() {
   try { localStorage.setItem(stockKey(), JSON.stringify(stockCounts)); } catch (e) {}
 }
 
+// ---- تصنيفات الجرد ----
+const STOCK_NO_CAT = '__none__';
+function stockCatOf(p) { return String(p.category || '').trim(); }
+function stockCatMatch(p, sel) {
+  if (!sel) return true;
+  return sel === STOCK_NO_CAT ? !stockCatOf(p) : stockCatOf(p) === sel;
+}
+function fillCatSelect(el, keepValue) {
+  if (!el) return;
+  const cur = keepValue !== undefined ? keepValue : el.value;
+  const cats = [...new Set(productsCache.map(stockCatOf).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar'));
+  const noneCount = productsCache.filter(p => !stockCatOf(p)).length;
+  const count = (c) => productsCache.filter(p => stockCatOf(p) === c).length;
+  el.innerHTML = `<option value="">كل التصنيفات (${productsCache.length})</option>`
+    + cats.map(c => `<option value="${escapeAttr(c)}">${escapeHtml(c)} (${count(c)})</option>`).join('')
+    + (noneCount ? `<option value="${STOCK_NO_CAT}">بدون تصنيف (${noneCount})</option>` : '');
+  el.value = [...el.options].some(o => o.value === cur) ? cur : '';
+}
+function renderStockCatSummary() {
+  const box = $('#stock-cat-summary');
+  if (!box) return;
+  const by = {};
+  productsCache.forEach(p => {
+    const c = stockCatOf(p) || 'بدون تصنيف';
+    const o = (by[c] = by[c] || { n: 0, units: 0, cost: 0, sell: 0, counted: 0 });
+    const q = Number(p.quantity) || 0;
+    o.n++; o.units += q > 0 ? q : 0; o.cost += q > 0 ? q * productCost(p) : 0; o.sell += q > 0 ? q * productSell(p) : 0;
+    const a = stockCounts[p.id]; if (a !== undefined && a !== '') o.counted++;
+  });
+  const fm = (n) => Math.round(n).toLocaleString('en-US');
+  box.innerHTML = Object.entries(by).sort((a, b) => b[1].cost - a[1].cost).map(([c, o]) =>
+    `<tr><td>${escapeHtml(c)}</td><td>${o.n}</td><td>${o.units}</td><td>${fm(o.cost)}</td><td>${fm(o.sell)}</td>`
+    + `<td>${o.counted}/${o.n}${o.counted === o.n ? ' ✅' : ''}</td></tr>`).join('');
+}
+
+function stockProgressUpdate(shownRows) {
+  const prog = $('#stock-cat-progress'); if (!prog) return;
+  const cat = $('#stock-cat-filter') ? $('#stock-cat-filter').value : '';
+  const inCat = productsCache.filter(p => stockCatMatch(p, cat));
+  const counted = inCat.filter(p => { const a = stockCounts[p.id]; return a !== undefined && a !== ''; }).length;
+  const n = shownRows !== undefined ? shownRows : inCat.length;
+  prog.textContent = `انعدّ ${counted} من ${inCat.length}` + (cat ? ' بهالتصنيف' : '')
+    + (n > 200 ? ` · عم يظهر أول 200 من ${n} (ضيّق بالتصنيف أو البحث)` : '');
+}
+
 function renderStockCount() {
   const listEl = $('#stock-count-list');
   if (!listEl) return;
+  const catSel = $('#stock-cat-filter');
+  fillCatSelect(catSel);
+  fillCatSelect($('#slow-cat'));
+  const cat = catSel ? catSel.value : '';
   const q = ($('#stock-search')?.value || '').trim().toLowerCase();
-  const rows = productsCache.filter(p =>
+  const inCat = productsCache.filter(p => stockCatMatch(p, cat));
+  const rows = inCat.filter(p =>
     !q || String(p.name || '').toLowerCase().includes(q) ||
     String(p.barcode || '').toLowerCase().includes(q) ||
     String(p.serial_no || '').includes(q));
+  stockProgressUpdate(rows.length);
+  renderStockCatSummary();
 
   listEl.innerHTML = rows.slice(0, 200).map((p) => {
     const actual = stockCounts[p.id];
@@ -5749,6 +5817,7 @@ function renderStockSummary() {
 }
 
 $('#stock-search')?.addEventListener('input', renderStockCount);
+$('#stock-cat-filter')?.addEventListener('change', renderStockCount);
 
 $('#stock-count-list')?.addEventListener('input', (e) => {
   const inp = e.target.closest('.stock-actual');
@@ -5765,6 +5834,8 @@ $('#stock-count-list')?.addEventListener('input', (e) => {
     cell.style.color = d === null ? 'var(--muted)' : (d < 0 ? 'var(--red)' : (d > 0 ? 'var(--orange)' : 'var(--green)'));
   }
   renderStockSummary();
+  stockProgressUpdate();
+  renderStockCatSummary();
 });
 
 $('#stock-apply-btn')?.addEventListener('click', async () => {
@@ -6028,7 +6099,7 @@ $('#slow-load-btn')?.addEventListener('click', async () => {
 
   const sold = new Set((data || []).map(r => r.product_id).filter(Boolean));
   const rows = productsCache
-    .filter(p => Number(p.quantity) > 0 && !sold.has(p.id))
+    .filter(p => Number(p.quantity) > 0 && !sold.has(p.id) && stockCatMatch(p, $('#slow-cat') ? $('#slow-cat').value : ''))
     .map(p => ({ name: p.name, cat: p.category || '-', qty: Number(p.quantity), cost: productCost(p) }))
     .sort((a, b) => (b.qty * b.cost) - (a.qty * a.cost));
 
