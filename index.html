@@ -980,6 +980,13 @@
           <div>نقص بالكمية: <strong id="stock-short-qty">0</strong></div>
           <div>قيمة النقص (بسعر الشراء): <strong id="stock-short-value">0</strong> ل.س</div>
           <div>زيادة بالكمية: <strong id="stock-over-qty">0</strong></div>
+          <div>قيمة الزيادة (بسعر الشراء): <strong id="stock-over-value" style="color:var(--orange);">0</strong> ل.س</div>
+          <div style="grid-column:1/-1; padding:8px 10px; border-radius:8px; background:#f1f3f5;">
+            <b>النتيجة الصافية (الزيادة − النقص):</b>
+            <span id="stock-net-qty" style="font-weight:700;">0</span> قطعة
+            · <span id="stock-net-value" style="font-weight:700;">0</span> ل.س
+            <span id="stock-net-label" style="font-size:12px; color:var(--muted);"></span>
+          </div>
         </div>
         <div style="max-height:40vh; overflow-y:auto; overflow-x:auto; margin-top:10px;">
           <table>
@@ -1627,7 +1634,7 @@
 
 <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 <script type="module">
-// نسخة: 2026.10.05-g (بيان حركة مقفل: رصيد افتتاحي + داخل/خارج + رصيد ختامي)
+// نسخة: 2026.12.25-h (جلب على دفعات لتجاوز حد 1000 صف + تصنيفات الجرد + صافي الجرد + حذف ديون + وضع مالي)
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 // ============================================================
@@ -1850,12 +1857,16 @@ $('#offer-pick-btn')?.addEventListener('click', async () => {
 
   // آخر تاريخ بيع لكل صنف - لترتيب الأولوية للأصناف الواقفة
   const since = new Date(Date.now() - 120 * 86400000).toISOString();
-  const { data: soldRows } = await supabase
-    .from('sale_items')
-    .select('product_id, sales!inner(branch_id, status, sale_date)')
-    .eq('sales.branch_id', activeBranchId)
-    .eq('sales.status', 'completed')
-    .gte('sales.sale_date', since);
+  let soldRows = [];
+  try {
+    soldRows = await chartFetchAll(() => supabase
+      .from('sale_items')
+      .select('product_id, sales!inner(branch_id, status, sale_date)')
+      .eq('sales.branch_id', activeBranchId)
+      .eq('sales.status', 'completed')
+      .gte('sales.sale_date', since)
+      .order('id'));
+  } catch (e) { console.error(e); }
 
   const lastSold = {};
   (soldRows || []).forEach(r => {
@@ -2557,8 +2568,10 @@ async function loadProducts() {
   await loadUsdRate();
   await loadPriceRoundStep();
   await loadDailyOffers();
-  const { data, error } = await supabase.from('products').select('*').eq('branch_id', activeBranchId).order('name');
-  if (error) { console.error(error); return; }
+  let data;
+  try {
+    data = await chartFetchAll(() => supabase.from('products').select('*').eq('branch_id', activeBranchId).order('name').order('id'));
+  } catch (error) { console.error(error); return; }
   productsCache = data || [];
   renderCategoryFilters();
   renderProductsForSale();
@@ -5315,9 +5328,11 @@ async function fetchBalance(phone) {
 
 async function loadPointsBalances() {
   // حد أقل + قراءة الحقول اللازمة بس - الجدول بيكبر بسرعة مع كل بيعة
-  const { data, error } = await supabase.from('points_ledger').select('phone, delta').limit(8000);
+  let data;
+  try {
+    data = await chartFetchAll(() => supabase.from('points_ledger').select('phone, delta').order('id'));
+  } catch (e) { pointsBalances = {}; return; }
   pointsBalances = {};
-  if (error) return;
   (data || []).forEach((r) => {
     pointsBalances[r.phone] = (pointsBalances[r.phone] || 0) + (Number(r.delta) || 0);
   });
@@ -5805,14 +5820,25 @@ function renderStockSummary() {
   $('#stock-diff-count').textContent = diffs.length;
   $('#stock-short-qty').textContent = short.reduce((s, r) => s + Math.abs(r.diff), 0);
   $('#stock-short-value').textContent = short.reduce((s, r) => s + Math.abs(r.diff) * r.cost, 0).toFixed(0);
-  $('#stock-over-qty').textContent = over.reduce((s, r) => s + r.diff, 0);
+  const overQty = over.reduce((s, r) => s + r.diff, 0);
+  const shortQty = short.reduce((s, r) => s + Math.abs(r.diff), 0);
+  const shortVal = short.reduce((s, r) => s + Math.abs(r.diff) * r.cost, 0);
+  const overVal = over.reduce((s, r) => s + r.diff * r.cost, 0);
+  $('#stock-over-qty').textContent = overQty;
+  $('#stock-over-value').textContent = overVal.toFixed(0);
+  const netQty = overQty - shortQty, netVal = overVal - shortVal;
+  const nq = $('#stock-net-qty'), nv = $('#stock-net-value');
+  const col = netVal < 0 ? 'var(--red)' : (netVal > 0 ? 'var(--orange)' : 'var(--green)');
+  nq.textContent = (netQty > 0 ? '+' : '') + netQty; nv.textContent = (netVal > 0 ? '+' : '') + netVal.toFixed(0);
+  nq.style.color = nv.style.color = col;
+  $('#stock-net-label').textContent = netVal < 0 ? '(خسارة صافية)' : (netVal > 0 ? '(زيادة صافية)' : '(متطابق)');
   $('#stock-diff-list').innerHTML = diffs.map(r => `
     <tr>
       <td>${escapeHtml(r.name)}</td>
       <td>${r.sys}</td>
       <td>${r.actual}</td>
       <td style="color:${r.diff < 0 ? 'var(--red)' : 'var(--orange)'}; font-weight:bold;">${r.diff > 0 ? '+' + r.diff : r.diff}</td>
-      <td>${(Math.abs(r.diff) * r.cost).toFixed(0)}</td>
+      <td style="color:${r.diff < 0 ? 'var(--red)' : 'var(--orange)'};">${r.diff < 0 ? '-' : '+'}${(Math.abs(r.diff) * r.cost).toFixed(0)}</td>
     </tr>`).join('') || '<tr><td colspan="5">ما في فروقات - كل يلي انعدّ مطابق ✅</td></tr>';
 }
 
@@ -6089,13 +6115,16 @@ $('#slow-load-btn')?.addEventListener('click', async () => {
   const statusEl = $('#slow-status');
   statusEl.textContent = '⏳ عم يحسب...';
   const since = new Date(Date.now() - days * 86400000).toISOString();
-  const { data, error } = await supabase
-    .from('sale_items')
-    .select('product_id, sales!inner(branch_id, status, sale_date)')
-    .eq('sales.branch_id', activeBranchId)
-    .eq('sales.status', 'completed')
-    .gte('sales.sale_date', since);
-  if (error) { statusEl.textContent = '❌ ' + error.message; return; }
+  let data;
+  try {
+    data = await chartFetchAll(() => supabase
+      .from('sale_items')
+      .select('product_id, sales!inner(branch_id, status, sale_date)')
+      .eq('sales.branch_id', activeBranchId)
+      .eq('sales.status', 'completed')
+      .gte('sales.sale_date', since)
+      .order('id'));
+  } catch (error) { statusEl.textContent = '❌ ' + error.message; return; }
 
   const sold = new Set((data || []).map(r => r.product_id).filter(Boolean));
   const rows = productsCache
@@ -6123,15 +6152,17 @@ let customersCache = [];
 
 async function loadCustomers() {
   if (!currentProfile || currentProfile.role !== 'owner') return;
-  const { data, error } = await supabase
-    .from('sales')
-    .select('customer_phone, sale_date, total')
-    .eq('branch_id', activeBranchId)
-    .eq('status', 'completed')
-    .not('customer_phone', 'is', null)
-    .order('sale_date', { ascending: true })
-    .limit(5000);
-  if (error) { console.error(error); return; }
+  let data;
+  try {
+    data = await chartFetchAll(() => supabase
+      .from('sales')
+      .select('customer_phone, sale_date, total')
+      .eq('branch_id', activeBranchId)
+      .eq('status', 'completed')
+      .not('customer_phone', 'is', null)
+      .order('sale_date', { ascending: true })
+      .order('id'));
+  } catch (error) { console.error(error); return; }
 
   const nameByPhone = {};
   (debtsCache || []).forEach((d) => {
@@ -6153,8 +6184,11 @@ async function loadCustomers() {
 
   // أرقام مستوردة/قديمة (customer_contacts) - بتنضم لنفس الجدول بدون أي فاتورة وهمية.
   // لو الجدول لسا ما انعمل بـSupabase، منتجاهل الخطأ ومنكمل بالمبيعات بس.
-  const { data: contacts, error: cErr } = await supabase
-    .from('customer_contacts').select('*').eq('branch_id', activeBranchId).limit(5000);
+  let contacts = null, cErr = null;
+  try {
+    contacts = await chartFetchAll(() => supabase
+      .from('customer_contacts').select('*').eq('branch_id', activeBranchId).order('id'));
+  } catch (e) { cErr = e; }
   if (!cErr) {
     (contacts || []).forEach((ct) => {
       const ph = String(ct.phone || '').trim();
@@ -6784,21 +6818,30 @@ async function loadProfitSummary() {
   $('#profit-range').textContent =
     `${labels[profitPeriod]} · من ${start.toLocaleDateString('ar')} لليوم`;
 
-  const [salesRes, itemsRes, retRes, expRes] = await Promise.all([
-    supabase.from('sales').select('total, discount')
-      .eq('branch_id', activeBranchId).eq('status', 'completed')
-      .gte('sale_date', startISO).lt('sale_date', endISO),
-    supabase.from('sale_items')
-      .select('quantity, unit_cost, products(cost_price, price_currency), sales!inner(branch_id, status, sale_date)')
-      .eq('sales.branch_id', activeBranchId).eq('sales.status', 'completed')
-      .gte('sales.sale_date', startISO).lt('sales.sale_date', endISO),
-    supabase.from('returns').select('quantity, unit_price, products(cost_price, price_currency)')
-      .eq('branch_id', activeBranchId).eq('type', 'customer')
-      .gte('return_date', startISO).lt('return_date', endISO),
-    supabase.from('expenses').select('amount, category')
-      .eq('branch_id', activeBranchId)
-      .gte('expense_date', startISO).lt('expense_date', endISO),
-  ]);
+  // جلب على دفعات - Supabase بيقطع عند 1000 صف وكان بيطلع الربح مضخّم (الكلفة ناقصة)
+  let salesData, itemsData, retData, expData;
+  try {
+    [salesData, itemsData, retData, expData] = await Promise.all([
+      chartFetchAll(() => supabase.from('sales').select('total, discount')
+        .eq('branch_id', activeBranchId).eq('status', 'completed')
+        .gte('sale_date', startISO).lt('sale_date', endISO).order('sale_date').order('id')),
+      chartFetchAll(() => supabase.from('sale_items')
+        .select('quantity, unit_cost, products(cost_price, price_currency), sales!inner(branch_id, status, sale_date)')
+        .eq('sales.branch_id', activeBranchId).eq('sales.status', 'completed')
+        .gte('sales.sale_date', startISO).lt('sales.sale_date', endISO).order('id')),
+      chartFetchAll(() => supabase.from('returns').select('quantity, unit_price, products(cost_price, price_currency)')
+        .eq('branch_id', activeBranchId).eq('type', 'customer')
+        .gte('return_date', startISO).lt('return_date', endISO).order('id')),
+      chartFetchAll(() => supabase.from('expenses').select('amount, category')
+        .eq('branch_id', activeBranchId)
+        .gte('expense_date', startISO).lt('expense_date', endISO).order('id')),
+    ]);
+  } catch (e) {
+    console.error(e);
+    alert('تعذّر تحميل ملخص الأرباح: ' + (e.message || e));
+    return;
+  }
+  const salesRes = { data: salesData }, itemsRes = { data: itemsData }, retRes = { data: retData }, expRes = { data: expData };
 
   const sales = salesRes.data || [];
   const invoices = sales.length;
@@ -6990,6 +7033,7 @@ function renderLineChart(boxId, readoutId, keys, values, unitLabel, defaultHtml)
 }
 
 // جلب كل الصفوف على دفعات (Supabase بيرجّع 1000 صف كحد أقصى بالطلب الواحد)
+// مهم: الاستعلام لازم يكون مرتّب ترتيب ثابت (order by ... ثم id) حتى ما تتكرر/تضيع صفوف بين الدفعات
 async function chartFetchAll(buildQuery) {
   const out = [];
   for (let from = 0; ; from += 1000) {
@@ -7020,19 +7064,19 @@ async function loadCharts() {
     const [salesRows, itemRows, retRows, expRows, purRows] = await Promise.all([
       chartFetchAll(() => supabase.from('sales').select('total, sale_date')
         .eq('branch_id', br).eq('status', 'completed')
-        .gte('sale_date', startISO).lt('sale_date', endISO).order('sale_date')),
+        .gte('sale_date', startISO).lt('sale_date', endISO).order('sale_date').order('id')),
       chartFetchAll(() => supabase.from('sale_items')
         .select('product_name, subtotal, quantity, unit_cost, products(cost_price, price_currency), sales!inner(branch_id, status, sale_date)')
         .eq('sales.branch_id', br).eq('sales.status', 'completed')
-        .gte('sales.sale_date', startISO).lt('sales.sale_date', endISO)),
+        .gte('sales.sale_date', startISO).lt('sales.sale_date', endISO).order('id')),
       chartFetchAll(() => supabase.from('returns')
         .select('quantity, unit_price, type, return_date, products(cost_price, price_currency)')
-        .eq('branch_id', br).gte('return_date', startISO).lt('return_date', endISO)),
+        .eq('branch_id', br).gte('return_date', startISO).lt('return_date', endISO).order('id')),
       chartFetchAll(() => supabase.from('expenses').select('amount, expense_date, category')
-        .eq('branch_id', br).gte('expense_date', startISO).lt('expense_date', endISO)),
+        .eq('branch_id', br).gte('expense_date', startISO).lt('expense_date', endISO).order('id')),
       chartFetchAll(() => supabase.from('purchase_invoice_items')
         .select('quantity, cost_price, price_currency, purchase_invoices!inner(invoice_date, branch_id)')
-        .eq('purchase_invoices.branch_id', br).gte('purchase_invoices.invoice_date', startKey)),
+        .eq('purchase_invoices.branch_id', br).gte('purchase_invoices.invoice_date', startKey).order('id')),
     ]);
 
     const costOf = (prod) => {
@@ -7536,14 +7580,16 @@ async function loadReportData() {
   // كان بيسحب كل أصناف المبيعات من بداية التاريخ بلا أي حد - مع تراكم
   // السنين بيصير آلاف الأسطر بكل فتحة للتقرير. حصرناه بآخر سنة.
   const yearAgo = new Date(Date.now() - 365 * 86400000).toISOString();
-  const { data: items, error } = await supabase
-    .from('sale_items')
-    .select('product_name, quantity, subtotal, products(category), sales!inner(branch_id, status, sale_date)')
-    .eq('sales.branch_id', activeBranchId)
-    .eq('sales.status', 'completed')
-    .gte('sales.sale_date', yearAgo)
-    .limit(20000);
-  if (error) { console.error(error); return; }
+  let items;
+  try {
+    items = await chartFetchAll(() => supabase
+      .from('sale_items')
+      .select('product_name, quantity, subtotal, products(category), sales!inner(branch_id, status, sale_date)')
+      .eq('sales.branch_id', activeBranchId)
+      .eq('sales.status', 'completed')
+      .gte('sales.sale_date', yearAgo)
+      .order('id'));
+  } catch (error) { console.error(error); return; }
 
   const byProduct = {};
   const byCategory = {};
@@ -7579,12 +7625,11 @@ async function loadReportData() {
   // نفدت وبدها إعادة شراء: رصيد صفر + انباعت آخر 90 يوم
   try {
     const d90 = new Date(Date.now() - 90 * 86400000).toISOString();
-    const { data: recent, error: recErr } = await supabase
+    const recent = await chartFetchAll(() => supabase
       .from('sale_items')
       .select('product_id, quantity, sales!inner(branch_id, status, sale_date)')
       .eq('sales.branch_id', activeBranchId).eq('sales.status', 'completed')
-      .gte('sales.sale_date', d90).limit(20000);
-    if (recErr) throw recErr;
+      .gte('sales.sale_date', d90).order('id'));
     const sold90 = {};
     (recent || []).forEach(it => { if (it.product_id) sold90[it.product_id] = (sold90[it.product_id] || 0) + Number(it.quantity || 0); });
     const reorder = productsCache
@@ -7599,11 +7644,15 @@ async function loadReportData() {
   }
 
   // أداء الكاشير - مجموع مبيعات كل موظف (فواتير مكتملة بس)
-  const { data: salesByCashier, error: cashierErr } = await supabase
-    .from('sales')
-    .select('total, sold_by')
-    .eq('branch_id', activeBranchId)
-    .eq('status', 'completed');
+  let salesByCashier = null, cashierErr = null;
+  try {
+    salesByCashier = await chartFetchAll(() => supabase
+      .from('sales')
+      .select('total, sold_by')
+      .eq('branch_id', activeBranchId)
+      .eq('status', 'completed')
+      .order('sale_date').order('id'));
+  } catch (e) { cashierErr = e; console.error(e); }
   if (!cashierErr) {
     const bySold = {};
     (salesByCashier || []).forEach((s) => {
@@ -7634,18 +7683,18 @@ $('#backup-export-btn').addEventListener('click', async () => {
     const tables = ['products', 'sales', 'sale_items', 'debts', 'returns', 'activity_log', 'expenses'];
     const backup = { exported_at: new Date().toISOString(), branch_id: activeBranchId, branch_name: (branches.find(b => b.id === activeBranchId) || {}).name || '' };
     for (const t of tables) {
-      let data, error;
-      // sale_items ما فيها عمود branch_id مباشر - منفلترها عن طريق sale_id يلي بجدول sales لهاد الفرع
+      let data;
+      // كل الجداول بتنجلب على دفعات (حد 1000 صف بالطلب). ترتيب ثابت بالـ id.
       if (t === 'sale_items') {
-        const { data: saleIds } = await supabase.from('sales').select('id').eq('branch_id', activeBranchId);
-        const ids = (saleIds || []).map(s => s.id);
-        ({ data, error } = ids.length
-          ? await supabase.from(t).select('*').in('sale_id', ids)
-          : { data: [], error: null });
+        // sale_items ما فيها branch_id مباشر - فلترة عبر جدول sales (join) بدل قائمة id طويلة
+        data = await chartFetchAll(() => supabase.from(t)
+          .select('*, sales!inner(branch_id)')
+          .eq('sales.branch_id', activeBranchId)
+          .order('id'));
+        data = data.map(({ sales, ...rest }) => rest);
       } else {
-        ({ data, error } = await supabase.from(t).select('*').eq('branch_id', activeBranchId));
+        data = await chartFetchAll(() => supabase.from(t).select('*').eq('branch_id', activeBranchId).order('id'));
       }
-      if (error) throw error;
       backup[t] = data || [];
     }
 
